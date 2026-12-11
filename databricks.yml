@@ -1,0 +1,12 @@
+bundle:
+  name: supply_chain_intelligence_lakehouse
+
+include:
+  - resources/*.yml
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      profile: free-edition

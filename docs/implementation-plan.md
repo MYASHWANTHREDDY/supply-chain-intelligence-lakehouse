@@ -28,25 +28,34 @@ Status values: `existing-verified`, `planned`, `implemented-unverified`, `verifi
 | Seeded runs reproduce checksums/aggregates | `tests/unit/test_generator.py::TestDeterminism` — same seed ⇒ identical file checksums | verified (local) |
 | API extraction (suppliers, pagination/cursor, 429/5xx simulation) | Not built — file-batch path is the primary path per spec; API path is explicitly optional | planned |
 
-## Ingestion / Bronze / Silver / Gold (spec §4–§6)
+## Ingestion / Bronze / Silver / Gold (spec §4–§6) — vertical slice: `supplier` only
 
 | Requirement | Current state | Status |
 |---|---|---|
-| Upload batch to volume | planned next | planned |
-| Metadata-driven ingestion config, audit tables (`pipeline_run`, `entity_run`, `watermark`, `file_manifest`) | planned next | planned |
-| Parameterized Bronze notebook (checksum/manifest dedupe, schema drift policy) | planned next | planned |
-| Silver MERGE (dedup by key+version, newer-wins, quarantine) | planned next | planned |
-| Gold dimensional model (SCD2 dims, facts, inventory snapshot reconciliation) | planned | planned |
-| Lakeflow Job orchestrating the chain | planned | planned |
+| Upload batch to volume | `databricks fs cp` to `/Volumes/workspace/scil_bronze/raw_batches/<batch>/` | verified |
+| Audit tables (`pipeline_run`, `entity_run`, `watermark`, `file_manifest`) | created, `watermark` not yet written to (not needed until incremental-bounds entities land) | implemented-unverified (watermark table itself: existing-verified; its use: planned) |
+| Parameterized Bronze notebook (checksum/manifest dedupe, additive schema drift policy) | `notebooks/bronze/ingest_bronze.py`, run 3x (initial/correction/duplicate) | verified — see `docs/resume-evidence.md` |
+| Silver MERGE (dedup by key+version, newer-wins, quarantine) | `notebooks/silver/merge_silver.py` | verified for newer-wins; quarantine path implemented but not yet exercised against a real invalid-supplier row (see gap below) |
+| Gold dimensional model: SCD2 | `notebooks/gold/dim_supplier_scd2.py` + `notebooks/quality/reconcile_supplier.py` | verified: one current version per key, non-overlapping intervals, correct historical version created from a stale/newer update |
+| Lakeflow Job orchestrating the chain | `resources/vertical_slice_job.yml`, DABs-deployed | verified: 3 real runs, all `TERMINATED SUCCESS` |
+| Facts, inventory snapshot reconciliation, remaining 7 entities | generator output exists; notebooks not written | planned |
+| Silver quarantine path exercised with an actual invalid row | code path exists (`invalid_df` branch) but no supplier batch in this repo currently fails `validate()` | implemented-unverified |
 
-## KPIs, dashboard, governance, evidence ledger
+## KPIs, dashboard, governance, dbt
 
 All **planned** — not started. Will not be claimed done until run against the actual
 workspace with recorded row counts and query results.
 
-## Scope decision
+## Scope decision and what's next
 
-Following the spec's own priority ("deliver a working vertical slice before expanding
-scale"): build one entity (`supplier`, smallest/simplest contract) end-to-end through
-Bronze → Silver → Gold → a SQL query on actual Databricks compute first, verify it,
-then widen to the remaining 7 entities using the same parameterized notebook pattern.
+Vertical slice complete and verified end-to-end on real Free Edition compute: one entity
+(`supplier`) through Bronze -> Silver -> Gold (SCD2) -> quality gate -> SQL query, plus the
+three required replay scenarios (initial load, corrected/newer-wins update, duplicate-file
+dedupe). A real bug (dedup key scoped too narrowly) was found and fixed during this slice;
+see `docs/decisions.md` and `docs/resume-evidence.md`.
+
+Next, in priority order per the spec's phase plan: (1) widen Bronze/Silver to the remaining
+reference + transaction entities using the same pattern, (2) build the fact tables and
+`FactInventorySnapshot` reconciliation against the generator's independent ground truth,
+(3) KPI SQL and a small dashboard, (4) governance/evidence polish. Not started in this
+session; left as `planned` rather than claimed done.

@@ -1,0 +1,65 @@
+resources:
+  jobs:
+    scil_vertical_slice:
+      name: "[${bundle.target}] SCIL vertical slice - supplier"
+      tags:
+        aidevkit_project: "supply-chain-intelligence-lakehouse"
+      performance_target: STANDARD
+      parameters:
+        - name: batch_path
+          default: batch_01_initial
+        - name: run_id
+          default: "{{job.run_id}}"
+      tasks:
+        - task_key: init_run
+          notebook_task:
+            notebook_path: ../notebooks/quality/init_run.py
+            base_parameters:
+              run_id: "{{job.parameters.run_id}}"
+
+        - task_key: bronze_supplier
+          depends_on:
+            - task_key: init_run
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters:
+              entity: supplier
+              batch_path: "{{job.parameters.batch_path}}"
+              run_id: "{{job.parameters.run_id}}"
+
+        - task_key: silver_supplier
+          depends_on:
+            - task_key: bronze_supplier
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters:
+              entity: supplier
+              run_id: "{{job.parameters.run_id}}"
+
+        - task_key: gold_dim_supplier
+          depends_on:
+            - task_key: silver_supplier
+          notebook_task:
+            notebook_path: ../notebooks/gold/dim_supplier_scd2.py
+            base_parameters:
+              run_id: "{{job.parameters.run_id}}"
+
+        - task_key: reconcile_supplier
+          depends_on:
+            - task_key: gold_dim_supplier
+          notebook_task:
+            notebook_path: ../notebooks/quality/reconcile_supplier.py
+            base_parameters:
+              run_id: "{{job.parameters.run_id}}"
+
+        - task_key: mark_failed
+          depends_on:
+            - task_key: bronze_supplier
+            - task_key: silver_supplier
+            - task_key: gold_dim_supplier
+            - task_key: reconcile_supplier
+          run_if: AT_LEAST_ONE_FAILED
+          notebook_task:
+            notebook_path: ../notebooks/quality/mark_failed.py
+            base_parameters:
+              run_id: "{{job.parameters.run_id}}"
