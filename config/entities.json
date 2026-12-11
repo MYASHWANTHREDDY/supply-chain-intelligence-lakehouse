@@ -1,0 +1,76 @@
+{
+  "catalog": "workspace",
+  "schemas": {
+    "bronze": "scil_bronze",
+    "silver": "scil_silver",
+    "gold": "scil_gold",
+    "audit": "scil_audit"
+  },
+  "volume": "raw_batches",
+  "entities": {
+    "product": {
+      "grain": ["product_id"],
+      "version_field": "updated_at",
+      "tie_breaker": "product_id",
+      "watermark_field": "updated_at",
+      "extraction_mode": "full_snapshot",
+      "columns": ["product_id", "sku", "category", "unit_cost", "active", "updated_at"]
+    },
+    "supplier": {
+      "grain": ["supplier_id"],
+      "version_field": "updated_at",
+      "tie_breaker": "supplier_id",
+      "watermark_field": "updated_at",
+      "extraction_mode": "full_snapshot",
+      "columns": ["supplier_id", "name", "region", "lead_time_days", "updated_at"]
+    },
+    "location": {
+      "grain": ["location_id"],
+      "version_field": "updated_at",
+      "tie_breaker": "location_id",
+      "watermark_field": "updated_at",
+      "extraction_mode": "full_snapshot",
+      "columns": ["location_id", "type", "region", "timezone", "updated_at"]
+    },
+    "purchase_order_line": {
+      "grain": ["po_id", "line_id"],
+      "version_field": "updated_at",
+      "tie_breaker": "line_id",
+      "watermark_field": "updated_at",
+      "extraction_mode": "incremental",
+      "columns": ["po_id", "line_id", "supplier_id", "product_id", "destination_id", "ordered_qty", "promised_date", "status", "updated_at"]
+    },
+    "shipment_line": {
+      "grain": ["shipment_id", "line_id"],
+      "version_field": "updated_at",
+      "tie_breaker": "line_id",
+      "watermark_field": "updated_at",
+      "extraction_mode": "incremental",
+      "columns": ["shipment_id", "line_id", "po_id", "po_line_id", "product_id", "shipped_qty", "received_qty", "ship_date", "receive_date", "updated_at"]
+    },
+    "sales_line": {
+      "grain": ["sale_id", "line_id"],
+      "version_field": "updated_at",
+      "tie_breaker": "line_id",
+      "watermark_field": "updated_at",
+      "extraction_mode": "incremental",
+      "columns": ["sale_id", "line_id", "product_id", "location_id", "sold_qty", "unit_price", "unit_cost", "sale_ts", "status", "updated_at"]
+    },
+    "inventory_movement": {
+      "grain": ["movement_id"],
+      "version_field": "updated_at",
+      "tie_breaker": "movement_id",
+      "watermark_field": "updated_at",
+      "extraction_mode": "incremental",
+      "columns": ["movement_id", "product_id", "location_id", "movement_type", "signed_qty", "event_ts", "reference_id", "transfer_ref", "updated_at"]
+    },
+    "inventory_opening": {
+      "grain": ["product_id", "location_id", "date"],
+      "version_field": "updated_at",
+      "tie_breaker": "product_id",
+      "watermark_field": "updated_at",
+      "extraction_mode": "full_snapshot",
+      "columns": ["product_id", "location_id", "date", "opening_qty", "opening_value", "updated_at"]
+    }
+  }
+}
