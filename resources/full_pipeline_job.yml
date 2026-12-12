@@ -1,0 +1,223 @@
+resources:
+  jobs:
+    scil_full_pipeline:
+      name: "[${bundle.target}] SCIL full pipeline - all entities"
+      tags:
+        aidevkit_project: "supply-chain-intelligence-lakehouse"
+      performance_target: STANDARD
+      parameters:
+        - name: batch_path
+          default: batch_01_initial
+        - name: run_id
+          default: "{{job.run_id}}"
+
+      tasks:
+        - task_key: init_run
+          notebook_task:
+            notebook_path: ../notebooks/quality/init_run.py
+            base_parameters:
+              run_id: "{{job.parameters.run_id}}"
+
+        # ---- Bronze: one task per entity, all independent after init_run ----
+        - task_key: bronze_product
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters: {entity: product, batch_path: "{{job.parameters.batch_path}}", run_id: "{{job.parameters.run_id}}"}
+        - task_key: bronze_supplier
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters: {entity: supplier, batch_path: "{{job.parameters.batch_path}}", run_id: "{{job.parameters.run_id}}"}
+        - task_key: bronze_location
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters: {entity: location, batch_path: "{{job.parameters.batch_path}}", run_id: "{{job.parameters.run_id}}"}
+        - task_key: bronze_purchase_order_line
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters: {entity: purchase_order_line, batch_path: "{{job.parameters.batch_path}}", run_id: "{{job.parameters.run_id}}"}
+        - task_key: bronze_shipment_line
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters: {entity: shipment_line, batch_path: "{{job.parameters.batch_path}}", run_id: "{{job.parameters.run_id}}"}
+        - task_key: bronze_sales_line
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters: {entity: sales_line, batch_path: "{{job.parameters.batch_path}}", run_id: "{{job.parameters.run_id}}"}
+        - task_key: bronze_inventory_movement
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters: {entity: inventory_movement, batch_path: "{{job.parameters.batch_path}}", run_id: "{{job.parameters.run_id}}"}
+        - task_key: bronze_inventory_opening
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/bronze/ingest_bronze.py
+            base_parameters: {entity: inventory_opening, batch_path: "{{job.parameters.batch_path}}", run_id: "{{job.parameters.run_id}}"}
+
+        # ---- Silver: reference entities first (product/supplier/location have no FK checks),
+        # then transactional entities, whose FK checks read the reference entities' Silver tables ----
+        - task_key: silver_product
+          depends_on: [{task_key: bronze_product}]
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}"}
+        - task_key: silver_supplier
+          depends_on: [{task_key: bronze_supplier}]
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}"}
+        - task_key: silver_location
+          depends_on: [{task_key: bronze_location}]
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters: {entity: location, run_id: "{{job.parameters.run_id}}"}
+        - task_key: silver_purchase_order_line
+          depends_on: [{task_key: bronze_purchase_order_line}, {task_key: silver_supplier}, {task_key: silver_product}]
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters: {entity: purchase_order_line, run_id: "{{job.parameters.run_id}}"}
+        - task_key: silver_shipment_line
+          depends_on: [{task_key: bronze_shipment_line}, {task_key: silver_product}]
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters: {entity: shipment_line, run_id: "{{job.parameters.run_id}}"}
+        - task_key: silver_sales_line
+          depends_on: [{task_key: bronze_sales_line}, {task_key: silver_product}, {task_key: silver_location}]
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters: {entity: sales_line, run_id: "{{job.parameters.run_id}}"}
+        - task_key: silver_inventory_movement
+          depends_on: [{task_key: bronze_inventory_movement}, {task_key: silver_product}, {task_key: silver_location}]
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters: {entity: inventory_movement, run_id: "{{job.parameters.run_id}}"}
+        - task_key: silver_inventory_opening
+          depends_on: [{task_key: bronze_inventory_opening}, {task_key: silver_product}, {task_key: silver_location}]
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters: {entity: inventory_opening, run_id: "{{job.parameters.run_id}}"}
+
+        # ---- Gold dimensions ----
+        - task_key: gold_dim_supplier
+          depends_on: [{task_key: silver_supplier}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/dim_scd2.py
+            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}"}
+        - task_key: gold_dim_product
+          depends_on: [{task_key: silver_product}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/dim_scd2.py
+            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}"}
+        - task_key: gold_dim_location
+          depends_on: [{task_key: silver_location}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/dim_location.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+        - task_key: gold_dim_date
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/dim_date.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+
+        # ---- Quality: SCD2 invariants for each dimension ----
+        - task_key: reconcile_dim_supplier
+          depends_on: [{task_key: gold_dim_supplier}]
+          notebook_task:
+            notebook_path: ../notebooks/quality/reconcile_scd2.py
+            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}"}
+        - task_key: reconcile_dim_product
+          depends_on: [{task_key: gold_dim_product}]
+          notebook_task:
+            notebook_path: ../notebooks/quality/reconcile_scd2.py
+            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}"}
+
+        # ---- Gold facts ----
+        - task_key: gold_fact_sales
+          depends_on: [{task_key: silver_sales_line}, {task_key: gold_dim_product}, {task_key: gold_dim_date}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/fact_sales.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+        - task_key: gold_fact_purchase_order
+          depends_on: [{task_key: silver_purchase_order_line}, {task_key: gold_dim_supplier}, {task_key: gold_dim_product}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/fact_purchase_order.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+        - task_key: gold_fact_shipment
+          depends_on: [{task_key: silver_shipment_line}, {task_key: silver_purchase_order_line}, {task_key: gold_dim_product}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/fact_shipment.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+        - task_key: gold_fact_inventory_movement
+          depends_on: [{task_key: silver_inventory_movement}, {task_key: gold_dim_product}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/fact_inventory_movement.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+        - task_key: gold_fact_inventory_snapshot
+          depends_on: [{task_key: gold_fact_inventory_movement}, {task_key: silver_inventory_opening}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/fact_inventory_snapshot.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+
+        # ---- Quality: inventory reconciliation ----
+        - task_key: reconcile_inventory
+          depends_on: [{task_key: gold_fact_inventory_snapshot}]
+          notebook_task:
+            notebook_path: ../notebooks/quality/reconcile_inventory.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+
+        # ---- Commit: only if every upstream task succeeded ----
+        - task_key: commit_run
+          depends_on:
+            - {task_key: reconcile_dim_supplier}
+            - {task_key: reconcile_dim_product}
+            - {task_key: gold_dim_location}
+            - {task_key: gold_fact_sales}
+            - {task_key: gold_fact_purchase_order}
+            - {task_key: gold_fact_shipment}
+            - {task_key: reconcile_inventory}
+          notebook_task:
+            notebook_path: ../notebooks/quality/commit_run.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+
+        - task_key: mark_failed
+          depends_on:
+            - {task_key: bronze_product}
+            - {task_key: bronze_supplier}
+            - {task_key: bronze_location}
+            - {task_key: bronze_purchase_order_line}
+            - {task_key: bronze_shipment_line}
+            - {task_key: bronze_sales_line}
+            - {task_key: bronze_inventory_movement}
+            - {task_key: bronze_inventory_opening}
+            - {task_key: silver_product}
+            - {task_key: silver_supplier}
+            - {task_key: silver_location}
+            - {task_key: silver_purchase_order_line}
+            - {task_key: silver_shipment_line}
+            - {task_key: silver_sales_line}
+            - {task_key: silver_inventory_movement}
+            - {task_key: silver_inventory_opening}
+            - {task_key: gold_dim_supplier}
+            - {task_key: gold_dim_product}
+            - {task_key: gold_dim_location}
+            - {task_key: gold_dim_date}
+            - {task_key: reconcile_dim_supplier}
+            - {task_key: reconcile_dim_product}
+            - {task_key: gold_fact_sales}
+            - {task_key: gold_fact_purchase_order}
+            - {task_key: gold_fact_shipment}
+            - {task_key: gold_fact_inventory_movement}
+            - {task_key: gold_fact_inventory_snapshot}
+            - {task_key: reconcile_inventory}
+            - {task_key: commit_run}
+          run_if: AT_LEAST_ONE_FAILED
+          notebook_task:
+            notebook_path: ../notebooks/quality/mark_failed.py
+            base_parameters:
+              run_id: "{{job.parameters.run_id}}"

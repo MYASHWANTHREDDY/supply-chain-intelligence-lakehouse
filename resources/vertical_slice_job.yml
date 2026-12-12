@@ -40,15 +40,25 @@ resources:
           depends_on:
             - task_key: silver_supplier
           notebook_task:
-            notebook_path: ../notebooks/gold/dim_supplier_scd2.py
+            notebook_path: ../notebooks/gold/dim_scd2.py
             base_parameters:
+              entity: supplier
               run_id: "{{job.parameters.run_id}}"
 
         - task_key: reconcile_supplier
           depends_on:
             - task_key: gold_dim_supplier
           notebook_task:
-            notebook_path: ../notebooks/quality/reconcile_supplier.py
+            notebook_path: ../notebooks/quality/reconcile_scd2.py
+            base_parameters:
+              entity: supplier
+              run_id: "{{job.parameters.run_id}}"
+
+        - task_key: commit_run
+          depends_on:
+            - task_key: reconcile_supplier
+          notebook_task:
+            notebook_path: ../notebooks/quality/commit_run.py
             base_parameters:
               run_id: "{{job.parameters.run_id}}"
 
@@ -58,6 +68,7 @@ resources:
             - task_key: silver_supplier
             - task_key: gold_dim_supplier
             - task_key: reconcile_supplier
+            - task_key: commit_run
           run_if: AT_LEAST_ONE_FAILED
           notebook_task:
             notebook_path: ../notebooks/quality/mark_failed.py
