@@ -10,3 +10,4 @@ tests/unit/_tmp_generated*/
 *.log
 .pytest_cache/
 .databrickscfg
+03_databricks_supply_chain.md
