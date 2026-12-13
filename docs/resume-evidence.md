@@ -1,7 +1,7 @@
 # Evidence ledger
 
 Workspace: Databricks Free Edition, profile `free-edition`, host
-`dbc-4f2db9e4-c919.cloud.databricks.com`. Catalog `workspace`, schemas `scil_bronze` /
+`<redacted>.cloud.databricks.com`. Catalog `workspace`, schemas `scil_bronze` /
 `scil_silver` / `scil_gold` / `scil_audit`. Environment: local generator on macOS, Python
 3.9.6, no cloud credentials; Databricks side is actual serverless compute.
 

@@ -1,7 +1,7 @@
 # Implementation plan — gap analysis
 
 Spec: `03_databricks_supply_chain.md`. Workspace: Databricks Free Edition, profile
-`free-edition`, host `dbc-4f2db9e4-c919.cloud.databricks.com`, catalog `workspace`
+`free-edition`, host `<redacted>.cloud.databricks.com`, catalog `workspace`
 (catalog creation needs a storage root the CLI can't resolve on Free Edition's
 account-level default storage — schemas inside the existing `workspace` catalog
 were used instead: `scil_bronze`, `scil_silver`, `scil_gold`, `scil_audit`).
