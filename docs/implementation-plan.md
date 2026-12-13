@@ -39,7 +39,7 @@ Status values: `existing-verified`, `planned`, `implemented-unverified`, `verifi
 | Gold dimensional model: SCD2 (supplier, product), plain dims (location, date) | `notebooks/gold/dim_scd2.py`, `dim_location.py`, `dim_date.py` + `notebooks/quality/reconcile_scd2.py` | verified: one current version per key, non-overlapping intervals, correct historical version from a stale/newer update, idempotent reruns write 0 rows |
 | Gold facts (Sales, PurchaseOrder, Shipment, InventoryMovement) | `notebooks/gold/fact_*.py` | verified: row counts match generator `expected.json` exactly; corrected PO line and late-shipment correction both verified to propagate through to the fact row by direct query |
 | FactInventorySnapshot + reconciliation against the independent ground-truth `inventory_opening` | `notebooks/gold/fact_inventory_snapshot.py` + `notebooks/quality/reconcile_inventory.py` | verified: 0/20680 checkable rows have nonzero variance on the initial-load batch |
-| Lakeflow Job orchestrating the full chain | `resources/full_pipeline_job.yml` (~29 tasks), DABs-deployed; `resources/vertical_slice_job.yml` kept as a fast supplier-only regression check | verified: 5 real runs across 3 batches, all `TERMINATED SUCCESS` (one `SUCCESS_WITH_FAILURES` caught a real bug, fixed, re-verified) |
+| Lakeflow Job orchestrating the full chain | `resources/full_pipeline_job.yml` (~32 tasks), DABs-deployed; `resources/vertical_slice_job.yml` kept as a fast supplier-only regression check | verified: 5 real runs across 3 batches, all `TERMINATED SUCCESS` (one `SUCCESS_WITH_FAILURES` caught a real bug, fixed, re-verified) |
 
 ## KPIs (spec §7)
 

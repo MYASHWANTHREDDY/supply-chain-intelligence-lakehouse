@@ -9,8 +9,9 @@ dbutils.widgets.text("run_id", "local-test")
 run_id = dbutils.widgets.get("run_id")
 CATALOG = "workspace"
 
-spark.sql(f"""
-    INSERT INTO {CATALOG}.scil_audit.pipeline_run
-    VALUES ('{run_id}', current_timestamp(), NULL, 'RUNNING', NULL)
-""")
+spark.sql(
+    f"INSERT INTO {CATALOG}.scil_audit.pipeline_run VALUES "
+    "(:run_id, current_timestamp(), NULL, 'RUNNING', NULL)",
+    args={"run_id": run_id},
+)
 print(f"pipeline_run started: {run_id}")

@@ -19,7 +19,9 @@ from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
 dbutils.widgets.text("run_id", "local-test")
+dbutils.widgets.text("gold_schema", "scil_gold")
 run_id = dbutils.widgets.get("run_id")
+gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 started_at = datetime.now(timezone.utc)
 
@@ -28,7 +30,7 @@ opening = spark.table(f"{CATALOG}.scil_silver.inventory_opening").select(
     F.col("opening_qty").alias("source_opening_qty"),
     F.col("opening_value").alias("source_opening_value"),
 )
-movements = spark.table(f"{CATALOG}.scil_gold.fact_inventory_movement")
+movements = spark.table(f"{CATALOG}.{gold_schema}.fact_inventory_movement")
 rows_read = opening.count()
 
 # COMMAND ----------
@@ -75,7 +77,7 @@ fact_df = (
     )
 )
 
-target = DeltaTable.forName(spark, f"{CATALOG}.scil_gold.fact_inventory_snapshot")
+target = DeltaTable.forName(spark, f"{CATALOG}.{gold_schema}.fact_inventory_snapshot")
 (
     target.alias("t")
     .merge(fact_df.alias("s"), "t.product_id = s.product_id AND t.location_id = s.location_id AND t.date = s.date")
@@ -86,10 +88,11 @@ target = DeltaTable.forName(spark, f"{CATALOG}.scil_gold.fact_inventory_snapshot
 rows_written = fact_df.count()
 
 # COMMAND ----------
-spark.sql(f"""
-    INSERT INTO {CATALOG}.scil_audit.entity_run
-    VALUES ('{run_id}', 'inventory_opening', 'GOLD', 'fact_inventory_snapshot', {rows_read}, {rows_written}, 0, 'SUCCESS',
-            timestamp('{started_at.isoformat()}'), current_timestamp())
-""")
+spark.sql(
+    f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+    "(:run_id, 'inventory_opening', 'GOLD', 'fact_inventory_snapshot', :rows_read, :rows_written, 0, 'SUCCESS', "
+    ":started_at, current_timestamp())",
+    args={"run_id": run_id, "rows_read": rows_read, "rows_written": rows_written, "started_at": started_at},
+)
 dbutils.jobs.taskValues.set(key="gold_fact_snapshot_status", value="SUCCESS")
 print(f"Gold: FactInventorySnapshot -> {rows_written} rows upserted (run {run_id})")

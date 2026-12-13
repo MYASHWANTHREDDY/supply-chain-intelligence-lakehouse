@@ -129,11 +129,11 @@ started_at = datetime.now(timezone.utc)
 # this batch is not a failure, just nothing to do; downstream Silver/Gold stages still run and
 # safely no-op against the unchanged Bronze/Silver data already committed for this entity.
 if not os.path.exists(file_path):
-    spark.sql(f"""
-        INSERT INTO {CATALOG}.scil_audit.entity_run
-        VALUES ('{run_id}', '{entity}', 'BRONZE', '{batch_path}', 0, 0, 0, 'NO_FILE',
-                timestamp('{started_at.isoformat()}'), current_timestamp())
-    """)
+    spark.sql(
+        f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+        "(:run_id, :entity, 'BRONZE', :batch_path, 0, 0, 0, 'NO_FILE', :started_at, current_timestamp())",
+        args={"run_id": run_id, "entity": entity, "batch_path": batch_path, "started_at": started_at},
+    )
     dbutils.jobs.taskValues.set(key="bronze_status", value="NO_FILE")
     dbutils.notebook.exit(f"NO_FILE: {entity} has no file in {batch_path}, nothing to ingest")
 
@@ -143,45 +143,85 @@ with open(file_path, "rb") as f:
 checksum = hashlib.sha256(raw_bytes).hexdigest()
 file_id = entity
 
-header = raw_bytes.decode("utf-8").splitlines()[0].split(",")
+# A byte-identical re-upload is checked by checksum before anything else below, so an empty or
+# malformed file that was already quarantined/processed under this exact checksum still gets
+# the normal SKIPPED_DUPLICATE/no-op treatment rather than re-failing the same way every retry.
+if len(raw_bytes) == 0:
+    spark.sql(
+        f"INSERT INTO {CATALOG}.scil_audit.file_manifest VALUES "
+        "(:batch_path, :file_id, :checksum, :run_id, 'QUARANTINED', current_timestamp())",
+        args={"batch_path": batch_path, "file_id": file_id, "checksum": checksum, "run_id": run_id},
+    )
+    spark.sql(
+        f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+        "(:run_id, :entity, 'BRONZE', :batch_path, 0, 0, 0, 'EMPTY_FILE', :started_at, current_timestamp())",
+        args={"run_id": run_id, "entity": entity, "batch_path": batch_path, "started_at": started_at},
+    )
+    dbutils.jobs.taskValues.set(key="bronze_status", value="EMPTY_FILE")
+    raise ValueError(f"Empty file for {entity}/{batch_path}: cannot validate schema of a 0-byte file")
+
+# Strip a UTF-8 BOM if present (Excel and some Windows tools prepend one), otherwise the header's
+# first column name would read as "﻿<name>" and falsely look like a missing core column.
+text = raw_bytes.decode("utf-8-sig")
+lines = text.splitlines()
+if not lines:
+    spark.sql(
+        f"INSERT INTO {CATALOG}.scil_audit.file_manifest VALUES "
+        "(:batch_path, :file_id, :checksum, :run_id, 'QUARANTINED', current_timestamp())",
+        args={"batch_path": batch_path, "file_id": file_id, "checksum": checksum, "run_id": run_id},
+    )
+    spark.sql(
+        f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+        "(:run_id, :entity, 'BRONZE', :batch_path, 0, 0, 0, 'EMPTY_FILE', :started_at, current_timestamp())",
+        args={"run_id": run_id, "entity": entity, "batch_path": batch_path, "started_at": started_at},
+    )
+    dbutils.jobs.taskValues.set(key="bronze_status", value="EMPTY_FILE")
+    raise ValueError(f"Empty file for {entity}/{batch_path}: header line could not be read")
+
+header = lines[0].split(",")
 core_names = [name for name, _ in cfg["core_columns"]]
 additive_by_name = {name: dtype for name, dtype in cfg["additive_nullable_columns"]}
 
+seen = set()
+duplicate_header_cols = sorted({c for c in header if c in seen or seen.add(c)})
 missing_core = [c for c in core_names if c not in header]
 undeclared_extra = [c for c in header if c not in core_names and c not in additive_by_name]
 
 # Dedup key is the checksum itself (plus entity), not the batch path: a byte-identical file
 # re-uploaded under a *different* batch folder is still the same duplicate file.
-already_processed = spark.sql(f"""
-    SELECT count(*) AS c FROM {CATALOG}.scil_audit.file_manifest
-    WHERE file_id = '{file_id}' AND checksum = '{checksum}' AND status = 'PROCESSED'
-""").collect()[0]["c"] > 0
+already_processed = spark.sql(
+    f"SELECT count(*) AS c FROM {CATALOG}.scil_audit.file_manifest "
+    "WHERE file_id = :file_id AND checksum = :checksum AND status = 'PROCESSED'",
+    args={"file_id": file_id, "checksum": checksum},
+).collect()[0]["c"] > 0
 
 # COMMAND ----------
 if already_processed:
-    spark.sql(f"""
-        INSERT INTO {CATALOG}.scil_audit.entity_run
-        VALUES ('{run_id}', '{entity}', 'BRONZE', '{batch_path}', 0, 0, 0, 'SKIPPED_DUPLICATE',
-                timestamp('{started_at.isoformat()}'), current_timestamp())
-    """)
+    spark.sql(
+        f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+        "(:run_id, :entity, 'BRONZE', :batch_path, 0, 0, 0, 'SKIPPED_DUPLICATE', :started_at, current_timestamp())",
+        args={"run_id": run_id, "entity": entity, "batch_path": batch_path, "started_at": started_at},
+    )
     dbutils.jobs.taskValues.set(key="bronze_status", value="SKIPPED_DUPLICATE")
     dbutils.notebook.exit(f"SKIPPED_DUPLICATE: {entity}/{batch_path} checksum already in file_manifest")
 
 # COMMAND ----------
-if missing_core or undeclared_extra:
-    spark.sql(f"""
-        INSERT INTO {CATALOG}.scil_audit.file_manifest
-        VALUES ('{batch_path}', '{file_id}', '{checksum}', '{run_id}', 'QUARANTINED', current_timestamp())
-    """)
-    spark.sql(f"""
-        INSERT INTO {CATALOG}.scil_audit.entity_run
-        VALUES ('{run_id}', '{entity}', 'BRONZE', '{batch_path}', 0, 0, 0, 'FAILED',
-                timestamp('{started_at.isoformat()}'), current_timestamp())
-    """)
+if duplicate_header_cols or missing_core or undeclared_extra:
+    spark.sql(
+        f"INSERT INTO {CATALOG}.scil_audit.file_manifest VALUES "
+        "(:batch_path, :file_id, :checksum, :run_id, 'QUARANTINED', current_timestamp())",
+        args={"batch_path": batch_path, "file_id": file_id, "checksum": checksum, "run_id": run_id},
+    )
+    spark.sql(
+        f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+        "(:run_id, :entity, 'BRONZE', :batch_path, 0, 0, 0, 'FAILED', :started_at, current_timestamp())",
+        args={"run_id": run_id, "entity": entity, "batch_path": batch_path, "started_at": started_at},
+    )
     dbutils.jobs.taskValues.set(key="bronze_status", value="FAILED")
     raise ValueError(
         f"Schema drift violation for {entity}/{batch_path}: "
-        f"missing core columns {missing_core}, undeclared extra columns {undeclared_extra}"
+        f"duplicate header columns {duplicate_header_cols}, missing core columns {missing_core}, "
+        f"undeclared extra columns {undeclared_extra}"
     )
 
 # The Bronze Delta table's schema is fixed (core + every declared additive column, per the DDL).
@@ -224,15 +264,20 @@ bronze_df.write.mode("append").saveAsTable(cfg["table"])
 rows_written = rows_read  # Bronze is pure append; one input row is always one output row.
 
 # COMMAND ----------
-spark.sql(f"""
-    INSERT INTO {CATALOG}.scil_audit.file_manifest
-    VALUES ('{batch_path}', '{file_id}', '{checksum}', '{run_id}', 'PROCESSED', current_timestamp())
-""")
-spark.sql(f"""
-    INSERT INTO {CATALOG}.scil_audit.entity_run
-    VALUES ('{run_id}', '{entity}', 'BRONZE', '{batch_path}', {rows_read}, {rows_written}, 0, 'SUCCESS',
-            timestamp('{started_at.isoformat()}'), current_timestamp())
-""")
+spark.sql(
+    f"INSERT INTO {CATALOG}.scil_audit.file_manifest VALUES "
+    "(:batch_path, :file_id, :checksum, :run_id, 'PROCESSED', current_timestamp())",
+    args={"batch_path": batch_path, "file_id": file_id, "checksum": checksum, "run_id": run_id},
+)
+spark.sql(
+    f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+    "(:run_id, :entity, 'BRONZE', :batch_path, :rows_read, :rows_written, 0, 'SUCCESS', "
+    ":started_at, current_timestamp())",
+    args={
+        "run_id": run_id, "entity": entity, "batch_path": batch_path,
+        "rows_read": rows_read, "rows_written": rows_written, "started_at": started_at,
+    },
+)
 dbutils.jobs.taskValues.set(key="bronze_status", value="SUCCESS")
 dbutils.jobs.taskValues.set(key="bronze_rows_written", value=rows_written)
 print(f"Bronze: loaded {rows_written} rows for {entity} from {batch_path} (run {run_id})")

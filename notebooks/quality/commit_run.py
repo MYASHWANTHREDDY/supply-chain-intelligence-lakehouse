@@ -12,9 +12,9 @@ dbutils.widgets.text("run_id", "local-test")
 run_id = dbutils.widgets.get("run_id")
 CATALOG = "workspace"
 
-spark.sql(f"""
-    UPDATE {CATALOG}.scil_audit.pipeline_run
-    SET status = 'SUCCESS', ended_at = current_timestamp()
-    WHERE run_id = '{run_id}'
-""")
+spark.sql(
+    f"UPDATE {CATALOG}.scil_audit.pipeline_run "
+    "SET status = 'SUCCESS', ended_at = current_timestamp() WHERE run_id = :run_id",
+    args={"run_id": run_id},
+)
 print(f"Run {run_id} committed: pipeline_run.status = SUCCESS")

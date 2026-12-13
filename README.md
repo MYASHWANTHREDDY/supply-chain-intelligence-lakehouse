@@ -47,7 +47,7 @@ flowchart TD
 ```
 
 Full detail (DAG task dependencies, idempotency design, why schemas live inside the
-`workspace` catalog) in `docs/architecture.md`. Orchestrated by one ~29-task Lakeflow Job
+`workspace` catalog) in `docs/architecture.md`. Orchestrated by one ~32-task Lakeflow Job
 covering all 8 entities, deployed via Databricks Asset Bundles.
 
 ## Dashboard
@@ -108,7 +108,8 @@ tradeoffs, including two real bugs found and fixed during testing.
 </td>
 <td width="50%">
 
-**Unity Catalog lineage**
+**Unity Catalog lineage** (`scil_gold_staging.fact_inventory_snapshot`, showing the
+Silver → staging → Gold publish chain)
 
 ![Unity Catalog lineage](docs/screenshots/unity-catalog-lineage.png)
 

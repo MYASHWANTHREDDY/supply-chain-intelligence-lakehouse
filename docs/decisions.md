@@ -98,3 +98,84 @@ order_date + supplier.lead_time_days`) but was never part of the exposed CSV col
 than widen the entity contract for one KPI, `sql/analytics/kpis.sql` reconstructs it as
 `promised_date - supplier.lead_time_days`, which is mathematically exact for this generator.
 Documented here so it is not mistaken for a stored, independently-sourced order date.
+
+## Found via external audit: non-atomic SCD2 write, incomplete reconcile check, wrong turnover grain, unsafe Gold publication
+A code-level audit (Phase 1 of a larger review prompt, independently verified against this
+codebase before anything was changed) surfaced four real correctness gaps, fixed on the
+`audit/critical-fixes-and-hardening` branch:
+
+- **`dim_scd2.py` closed the old SCD2 version and inserted the new one as two separate Delta
+  commits** (a `MERGE` then a separate `.write.mode("append")`). Between the two, a changed
+  business key briefly had zero current rows in Gold. Fixed by rewriting it as a single
+  `MERGE` using the standard Databricks SCD2-via-MERGE pattern: a staged source unions "close"
+  rows (matched on key + `current_flag = true`) with "insert" rows tagged with a `_merge_key`
+  of `NULL` so they can never match an existing target row and always fall through to the
+  insert branch. One Delta commit now does both.
+- **`reconcile_scd2.py` filtered to `current_flag = true` before grouping by key**, so a key
+  with *zero* current rows (exactly what the bug above could produce) never appeared in the
+  grouped result and was never flagged. Fixed to group over every row for the key first, then
+  check the current-row count is exactly 1 - catching zero and multiple in one check. Also
+  added: duplicate surrogate-key detection, null-required-field detection, and a check that
+  every current row's `effective_to` is the sentinel end value.
+- **Inventory turnover averaged `source_opening_value` across every individual
+  product/location/day row**, which measures the average value of one product-location's
+  stock, not the portfolio's average daily total inventory value - while the numerator
+  (`total_cogs`) is portfolio-wide. Fixed in both `sql/analytics/kpis.sql` and the dashboard's
+  `ds_kpis` dataset to sum opening value per calendar day first, then average across days.
+- **Every Gold notebook wrote directly to the live `scil_gold.*` tables mid-run**, and
+  `commit_run.py` only flipped an audit-table flag - it never gated what a consumer reading
+  `scil_gold.*` directly (the dashboard, `kpis.sql`) could see. A run failing at
+  `reconcile_inventory` (after Gold facts were already written) left partially-updated,
+  unvalidated data fully visible. See the dedicated decision below for the fix.
+
+## Safe Gold publication: staging schema + atomic per-table publish (not cross-table atomic)
+Added a parallel `scil_gold_staging` schema (same 9 tables). A new `stage_gold_snapshot` task
+seeds it from the current `scil_gold` at the start of every `scil_full_pipeline` run
+(`CREATE OR REPLACE TABLE ... AS SELECT * FROM scil_gold.<t>`); every Gold/quality notebook
+now takes a `gold_schema` parameter (`scil_gold_staging` in the job) and reads/writes
+exclusively within that schema for the rest of the run. A new `publish_gold` task - depending
+on everything `commit_run` used to depend on directly - runs only after every Gold/quality
+task has succeeded, and atomically swaps each of the 9 tables from staging into `scil_gold`
+(again via `CREATE OR REPLACE TABLE ... AS SELECT`, one Delta commit per table, in dependency
+order). `commit_run` now depends only on `publish_gold`.
+
+**This is atomic per table, not across all 9 tables as a single transaction** - Unity
+Catalog/Delta has no multi-table transaction primitive, and this design does not claim one.
+If `publish_gold` fails partway through, `scil_gold` is left in a mixed state until the batch
+is retried; `mark_failed` still correctly leaves `pipeline_run` without a `SUCCESS` status.
+The actual guarantee: a run that fails *before* `publish_gold` starts - which is every failure
+mode this pipeline has hit in practice (schema drift, FK quarantine, reconciliation variance)
+- leaves `scil_gold` completely untouched. Alternative considered and rejected: a
+consumer-facing view using Delta `VERSION AS OF` keyed to a release-pointer table, which would
+avoid the data-copy cost entirely - rejected because dynamic/correlated `VERSION AS OF` inside
+a persisted `CREATE VIEW` is not confirmed-supported on this workspace's SQL warehouse, and
+betting the whole publish-safety guarantee on an unverified feature risked an unverifiable
+claim, which the audit explicitly warns against.
+
+`resources/vertical_slice_job.yml` (the supplier-only fast regression check) was deliberately
+**not** changed to use staging - adding a 9-table stage/publish cycle to a job that only ever
+touches `dim_supplier` would add real overhead for no benefit, since it isn't the table
+consumers (dashboard, `kpis.sql`) actually read from. It keeps writing directly to `scil_gold`
+as before; this is a documented scope boundary, not an oversight.
+
+## Parameterized SQL instead of f-string interpolation in every notebook's audit writes
+Every notebook's audit-table writes (`pipeline_run`, `entity_run`, `file_manifest`) built SQL
+via f-strings interpolating `run_id`, `entity`, `batch_path`, and computed row counts directly
+into the statement text. These values are normally job-controlled, but `batch_path` in
+particular is an operator-supplied `--params` override at `databricks bundle run` time, so the
+pattern was a real (if narrow) SQL-injection surface, not just a style issue. Replaced with
+Databricks Runtime's native named-parameter binding (`spark.sql("... :name ...", args={...})`)
+everywhere - same statements, same behavior, values bound instead of interpolated. The fixed,
+code-owned table-name lists in `stage_gold_snapshot.py`/`publish_gold.py` are still built with
+f-strings deliberately - those names are literals in the file, never runtime input, so there
+is nothing to parameterize there.
+
+## Bronze hardening: UTF-8 BOM, empty files, duplicate header columns
+Found while re-reading `ingest_bronze.py` for the publication fix (not from the original audit
+prompt): a UTF-8 BOM at the start of a file would make the first core column look "missing"
+and quarantine the whole file, since `raw_bytes.decode("utf-8")` leaves the BOM as a leading
+`﻿` character on the first header name. Fixed by decoding with `utf-8-sig`. Also added:
+an explicit `EMPTY_FILE` status (quarantined, clear error) for a 0-byte file, which previously
+crashed on `.splitlines()[0]` with an unhandled `IndexError`; and an explicit duplicate-header-
+column check (naming the duplicate) before the existing missing/undeclared-column checks,
+which assume unique column names and would otherwise behave ambiguously on a repeated header.

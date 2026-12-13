@@ -10,6 +10,8 @@ resources:
           default: batch_01_initial
         - name: run_id
           default: "{{job.run_id}}"
+        - name: gold_schema
+          default: scil_gold_staging
 
       tasks:
         - task_key: init_run
@@ -17,6 +19,14 @@ resources:
             notebook_path: ../notebooks/quality/init_run.py
             base_parameters:
               run_id: "{{job.parameters.run_id}}"
+
+        # ---- Seed scil_gold_staging from the last-published scil_gold, before any Gold
+        # notebook writes. See docs/architecture.md for the publication-boundary design. ----
+        - task_key: stage_gold_snapshot
+          depends_on: [{task_key: init_run}]
+          notebook_task:
+            notebook_path: ../notebooks/gold/stage_gold_snapshot.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
 
         # ---- Bronze: one task per entity, all independent after init_run ----
         - task_key: bronze_product
@@ -103,76 +113,79 @@ resources:
             notebook_path: ../notebooks/silver/merge_silver.py
             base_parameters: {entity: inventory_opening, run_id: "{{job.parameters.run_id}}"}
 
-        # ---- Gold dimensions ----
+        # ---- Gold dimensions (write to gold_schema = scil_gold_staging, never scil_gold
+        # directly - see stage_gold_snapshot/publish_gold and docs/architecture.md) ----
         - task_key: gold_dim_supplier
-          depends_on: [{task_key: silver_supplier}]
+          depends_on: [{task_key: silver_supplier}, {task_key: stage_gold_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/gold/dim_scd2.py
-            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
         - task_key: gold_dim_product
-          depends_on: [{task_key: silver_product}]
+          depends_on: [{task_key: silver_product}, {task_key: stage_gold_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/gold/dim_scd2.py
-            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
         - task_key: gold_dim_location
-          depends_on: [{task_key: silver_location}]
+          depends_on: [{task_key: silver_location}, {task_key: stage_gold_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/gold/dim_location.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
         - task_key: gold_dim_date
-          depends_on: [{task_key: init_run}]
+          depends_on: [{task_key: init_run}, {task_key: stage_gold_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/gold/dim_date.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
 
         # ---- Quality: SCD2 invariants for each dimension ----
         - task_key: reconcile_dim_supplier
           depends_on: [{task_key: gold_dim_supplier}]
           notebook_task:
             notebook_path: ../notebooks/quality/reconcile_scd2.py
-            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
         - task_key: reconcile_dim_product
           depends_on: [{task_key: gold_dim_product}]
           notebook_task:
             notebook_path: ../notebooks/quality/reconcile_scd2.py
-            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
 
         # ---- Gold facts ----
         - task_key: gold_fact_sales
           depends_on: [{task_key: silver_sales_line}, {task_key: gold_dim_product}, {task_key: gold_dim_date}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_sales.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
         - task_key: gold_fact_purchase_order
           depends_on: [{task_key: silver_purchase_order_line}, {task_key: gold_dim_supplier}, {task_key: gold_dim_product}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_purchase_order.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
         - task_key: gold_fact_shipment
           depends_on: [{task_key: silver_shipment_line}, {task_key: silver_purchase_order_line}, {task_key: gold_dim_product}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_shipment.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
         - task_key: gold_fact_inventory_movement
           depends_on: [{task_key: silver_inventory_movement}, {task_key: gold_dim_product}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_inventory_movement.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
         - task_key: gold_fact_inventory_snapshot
           depends_on: [{task_key: gold_fact_inventory_movement}, {task_key: silver_inventory_opening}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_inventory_snapshot.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
 
         # ---- Quality: inventory reconciliation ----
         - task_key: reconcile_inventory
           depends_on: [{task_key: gold_fact_inventory_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/quality/reconcile_inventory.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
 
-        # ---- Commit: only if every upstream task succeeded ----
-        - task_key: commit_run
+        # ---- Publish: only if every Gold/quality task succeeded - atomically swaps each of
+        # the 9 Gold tables from scil_gold_staging into scil_gold (per-table atomic, not
+        # cross-table - see notebooks/gold/publish_gold.py and docs/architecture.md) ----
+        - task_key: publish_gold
           depends_on:
             - {task_key: reconcile_dim_supplier}
             - {task_key: reconcile_dim_product}
@@ -181,6 +194,14 @@ resources:
             - {task_key: gold_fact_purchase_order}
             - {task_key: gold_fact_shipment}
             - {task_key: reconcile_inventory}
+          notebook_task:
+            notebook_path: ../notebooks/gold/publish_gold.py
+            base_parameters: {run_id: "{{job.parameters.run_id}}"}
+
+        # ---- Commit: only if publish_gold succeeded ----
+        - task_key: commit_run
+          depends_on:
+            - {task_key: publish_gold}
           notebook_task:
             notebook_path: ../notebooks/quality/commit_run.py
             base_parameters: {run_id: "{{job.parameters.run_id}}"}
@@ -203,6 +224,7 @@ resources:
             - {task_key: silver_sales_line}
             - {task_key: silver_inventory_movement}
             - {task_key: silver_inventory_opening}
+            - {task_key: stage_gold_snapshot}
             - {task_key: gold_dim_supplier}
             - {task_key: gold_dim_product}
             - {task_key: gold_dim_location}
@@ -215,6 +237,7 @@ resources:
             - {task_key: gold_fact_inventory_movement}
             - {task_key: gold_fact_inventory_snapshot}
             - {task_key: reconcile_inventory}
+            - {task_key: publish_gold}
             - {task_key: commit_run}
           run_if: AT_LEAST_ONE_FAILED
           notebook_task:

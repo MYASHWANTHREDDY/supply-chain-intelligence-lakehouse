@@ -13,12 +13,14 @@ from delta.tables import DeltaTable
 from pyspark.sql import functions as F
 
 dbutils.widgets.text("run_id", "local-test")
+dbutils.widgets.text("gold_schema", "scil_gold")
 run_id = dbutils.widgets.get("run_id")
+gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 started_at = datetime.now(timezone.utc)
 
 movements = spark.table(f"{CATALOG}.scil_silver.inventory_movement")
-dim_product = spark.table(f"{CATALOG}.scil_gold.dim_product")
+dim_product = spark.table(f"{CATALOG}.{gold_schema}.dim_product")
 rows_read = movements.count()
 
 # COMMAND ----------
@@ -45,7 +47,7 @@ fact_df = (
     )
 )
 
-target = DeltaTable.forName(spark, f"{CATALOG}.scil_gold.fact_inventory_movement")
+target = DeltaTable.forName(spark, f"{CATALOG}.{gold_schema}.fact_inventory_movement")
 (
     target.alias("t")
     .merge(fact_df.alias("s"), "t.movement_id = s.movement_id")
@@ -56,10 +58,11 @@ target = DeltaTable.forName(spark, f"{CATALOG}.scil_gold.fact_inventory_movement
 rows_written = fact_df.count()
 
 # COMMAND ----------
-spark.sql(f"""
-    INSERT INTO {CATALOG}.scil_audit.entity_run
-    VALUES ('{run_id}', 'inventory_movement', 'GOLD', 'fact_inventory_movement', {rows_read}, {rows_written}, 0, 'SUCCESS',
-            timestamp('{started_at.isoformat()}'), current_timestamp())
-""")
+spark.sql(
+    f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+    "(:run_id, 'inventory_movement', 'GOLD', 'fact_inventory_movement', :rows_read, :rows_written, 0, 'SUCCESS', "
+    ":started_at, current_timestamp())",
+    args={"run_id": run_id, "rows_read": rows_read, "rows_written": rows_written, "started_at": started_at},
+)
 dbutils.jobs.taskValues.set(key="gold_fact_movement_status", value="SUCCESS")
 print(f"Gold: FactInventoryMovement -> {rows_written} rows upserted (run {run_id})")
