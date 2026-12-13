@@ -1,5 +1,12 @@
 # Supply Chain Intelligence Lakehouse — Databricks Free Edition
 
+![Databricks](https://img.shields.io/badge/Databricks-Free_Edition-FF3621?logo=databricks&logoColor=white)
+![Delta Lake](https://img.shields.io/badge/Delta_Lake-Medallion_Architecture-00ADD8)
+![Unity Catalog](https://img.shields.io/badge/Unity_Catalog-Governed-blue)
+![Compute](https://img.shields.io/badge/Compute-Serverless_only-green)
+![Cost](https://img.shields.io/badge/Cost-%240-success)
+![Entities](https://img.shields.io/badge/Entities-8%2F8_verified-brightgreen)
+
 A synthetic supply-chain lakehouse (sales, inventory, suppliers, shipments, purchase
 orders) built on a real Databricks Free Edition workspace: zero-cost, serverless-only,
 Unity Catalog, medallion architecture, SCD2 dimensions, Lakeflow Jobs orchestration.
@@ -13,36 +20,98 @@ deployment or Power BI Direct Lake involved.
 
 ## Architecture
 
-See `docs/architecture.md`. In short: local deterministic generator -> CSV batch uploaded
-to a Unity Catalog volume -> parameterized Bronze notebook -> Silver MERGE (dedup,
-validate, newer-wins) -> Gold (SCD2 dimensions / facts) -> quality gate -> SQL warehouse.
-Orchestrated by one ~29-task Lakeflow Job covering all 8 entities, deployed via Databricks
-Asset Bundles.
+```mermaid
+flowchart TD
+    GEN["Local generator\nsrc/generator/"] -->|"deterministic seeded CSVs\n(8 entities)"| VOL["Unity Catalog volume\nscil_bronze.raw_batches"]
+    VOL --> BRONZE["Bronze notebook\nchecksum/manifest dedupe, append raw + metadata"]
+    BRONZE --> SILVER["Silver notebook\nfull rescan, dedup by key+version,\nFK validation, MERGE newer-wins"]
+    SILVER -->|quarantine| QUAR[("sales_line_quarantine\net al.")]
+    SILVER --> GOLD["Gold notebooks\nSCD2 dims, plain dims, 5 facts"]
+    GOLD --> QUALITY["Quality gate\nreconcile_scd2 / reconcile_inventory"]
+    QUALITY -->|all pass| COMMIT["commit_run\npipeline_run = SUCCESS"]
+    QUALITY -.->|any fail| FAILED["mark_failed\npipeline_run = FAILED"]
+    COMMIT --> SQL["SQL Warehouse\nKPIs + Lakeview dashboard"]
+
+    style GEN fill:#094074,color:#fff
+    style VOL fill:#3C6997,color:#fff
+    style BRONZE fill:#CD8800,color:#fff
+    style SILVER fill:#9B5DE5,color:#fff
+    style GOLD fill:#FFDD4A,color:#000
+    style QUALITY fill:#FE9000,color:#fff
+    style COMMIT fill:#2E8B57,color:#fff
+    style FAILED fill:#B22222,color:#fff
+    style SQL fill:#00BBF9,color:#000
+```
+
+Full detail (DAG task dependencies, idempotency design, why schemas live inside the
+`workspace` catalog) in `docs/architecture.md`. Orchestrated by one ~29-task Lakeflow Job
+covering all 8 entities, deployed via Databricks Asset Bundles.
+
+## Dashboard
+
+Deployed Lakeview AI/BI dashboard (`sql/analytics/dashboard.lvdash.json`) — 4 KPI counters,
+2 trend charts, a supplier lead-time bar chart, a category sales pie chart, and a
+reconciliation-variance panel, all backed by live Gold tables.
+
+![Dashboard overview](docs/screenshots/dashboard-overview.png)
+
+<sub>No screenshot yet? See `docs/screenshots/README.md` for exact capture steps.</sub>
 
 ## Status
 
-**All 8 entities verified end-to-end on actual Databricks serverless compute**: Bronze ->
-Silver -> Gold for product, supplier, location, purchase orders, shipments, sales,
-inventory movements and the independent inventory-opening snapshot. Gold holds 2 SCD2
-dimensions (supplier, product), 2 plain dimensions (location, date), 5 fact tables, and an
-inventory-reconciliation fact that checks out to exactly zero variance against the
-generator's independent ground truth. All 6 KPI queries from the spec run against real data
-with recorded results. Orchestrated by one ~29-task Lakeflow Job
-(`resources/full_pipeline_job.yml`), run 5 times across 3 different batches (initial load,
-corrections, invalid rows) - every known-difference scenario in the spec (duplicate file,
-schema drift, stale-vs-newer update, corrected order, late shipment, missing FK, invalid
-quantity) was exercised against real ingestion, not just unit-tested locally.
+<table>
+<tr><th>Area</th><th>Result</th></tr>
+<tr><td>Generator (8 entities)</td><td>✅ verified — 12/12 unit tests, deterministic checksums, 0 negative-stock clips</td></tr>
+<tr><td>Bronze → Silver → Gold, all 8 entities</td><td>✅ verified end-to-end on real serverless compute</td></tr>
+<tr><td>SCD2 dimensions (supplier, product)</td><td>✅ verified — one current version per key, non-overlapping intervals, correct historical join</td></tr>
+<tr><td>5 Gold facts + inventory reconciliation</td><td>✅ verified — row counts match generator ground truth exactly; 0/20,680 variance</td></tr>
+<tr><td>Lakeflow Job orchestration</td><td>✅ verified — 5 real runs across 3 batches; 1 real bug caught, fixed, re-verified</td></tr>
+<tr><td>All 6 spec KPIs</td><td>✅ verified against real Gold data with recorded numbers</td></tr>
+<tr><td>Lakeview dashboard</td><td>✅ deployed + query-verified</td></tr>
+<tr><td>dbt-databricks integration</td><td>⏳ planned, not attempted (Gold is plain Spark SQL/PySpark, which the spec allows)</td></tr>
+<tr><td>Row-level access tests</td><td>🚫 blocked — single-owner account, no second test principal</td></tr>
+</table>
 
-See `docs/resume-evidence.md` for run IDs and results, `docs/implementation-plan.md` for the
-full gap analysis (what's verified vs. planned), and `docs/decisions.md` for design
+See `docs/resume-evidence.md` for run IDs and recorded results, `docs/implementation-plan.md`
+for the full requirement-by-requirement gap analysis, and `docs/decisions.md` for design
 tradeoffs, including two real bugs found and fixed during testing.
 
-A Databricks AI/BI dashboard (`sql/analytics/dashboard.lvdash.json`) is deployed and
-published, with 4 KPI counters, 2 trend charts, a supplier bar chart, a category pie chart
-and a reconciliation panel, all backed by the same Gold tables.
+## Pipeline in action
 
-**Not built**: dbt-databricks integration, and row-level access tests (blocked -
-single-owner account, no second test principal).
+<table>
+<tr>
+<td width="50%">
+
+**Job run — DAG view**
+
+![Job run graph](docs/screenshots/job-run-graph.png)
+
+</td>
+<td width="50%">
+
+**Job run — task detail**
+
+![Job run tasks](docs/screenshots/job-run-tasks.png)
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+**KPI query result (Gold)**
+
+![Gold query result](docs/screenshots/gold-query-result.png)
+
+</td>
+<td width="50%">
+
+**Unity Catalog lineage**
+
+![Unity Catalog lineage](docs/screenshots/unity-catalog-lineage.png)
+
+</td>
+</tr>
+</table>
 
 ## Setup
 
@@ -93,9 +162,11 @@ resources/             Databricks Asset Bundle job definitions (see jobs/README.
 config/entities.json   source-of-truth entity contracts
 tests/unit/            generator unit tests
 docs/                  architecture, data contracts, decisions, runbook, evidence ledger, this plan
+docs/screenshots/      pipeline/dashboard screenshots referenced above + capture guide
 ```
 
-## Known limitations
+<details>
+<summary><strong>Known limitations</strong></summary>
 
 - Catalog creation via CLI failed on Free Edition's default-storage model; used schemas
   inside the existing `workspace` catalog instead (see `docs/decisions.md`).
@@ -107,7 +178,10 @@ docs/                  architecture, data contracts, decisions, runbook, evidenc
 - `watermark` audit table exists but is unused — redundant at this row-count scale given the
   full-Bronze-rescan design (see `docs/decisions.md`).
 
-## Interview talking points
+</details>
+
+<details>
+<summary><strong>Interview talking points</strong></summary>
 
 Managed storage vs. SQL Warehouse compute; Delta transaction boundaries and why Gold
 assumes no cross-table atomicity; idempotent MERGE with a strict "newer version wins"
@@ -119,3 +193,5 @@ independently-computed ground truth; two real bugs found and fixed during testin
 too-narrow duplicate-file dedup key, and a missing-file-in-a-partial-batch crash) and how
 each was diagnosed without corrupting already-published Gold rows; Free Edition's
 serverless-only, catalog-storage-root constraints.
+
+</details>
