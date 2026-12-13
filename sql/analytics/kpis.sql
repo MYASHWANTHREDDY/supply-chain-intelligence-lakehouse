@@ -19,12 +19,24 @@ WHERE p.active = true;
 -- 2. Inventory turnover: period COGS / average inventory value across comparable
 --    daily snapshots. Average inventory value uses the independent source opening
 --    value (not the computed one), so turnover is measured against ground truth.
+--    Grain: the portfolio's TOTAL opening value per calendar day, averaged across days -
+--    not the average of individual product/location/day rows, which would measure the
+--    typical size of one product-location's stock rather than the whole portfolio's daily
+--    inventory value (and wouldn't be comparable to a portfolio-wide COGS numerator).
+--    Valuation convention: opening value (start-of-day), not closing - matches the
+--    "ground truth" source snapshot already used elsewhere in this query.
 -- ============================================================================
 WITH period_cogs AS (
   SELECT SUM(cogs) AS total_cogs FROM workspace.scil_gold.fact_sales
 ),
+daily_inventory_value AS (
+  SELECT date, SUM(source_opening_value) AS total_opening_value
+  FROM workspace.scil_gold.fact_inventory_snapshot
+  WHERE source_opening_value IS NOT NULL
+  GROUP BY date
+),
 avg_inventory AS (
-  SELECT AVG(source_opening_value) AS avg_inventory_value FROM workspace.scil_gold.fact_inventory_snapshot
+  SELECT AVG(total_opening_value) AS avg_inventory_value FROM daily_inventory_value
 )
 SELECT
   c.total_cogs,
