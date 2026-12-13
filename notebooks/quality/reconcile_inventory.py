@@ -1,17 +1,19 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # Quality gate: inventory reconciliation
-# MAGIC Fails the task if any day with a known source closing balance
-# MAGIC (`source_closing_qty IS NOT NULL`, i.e. not the last day in the feed) has a nonzero
-# MAGIC `reconciliation_variance_qty`. This is the KPI contract's "Reconciliation variance"
-# MAGIC metric, enforced as a release gate rather than just reported.
+# MAGIC Parameters: `run_id`, `gold_schema`. Fails the task if any day with a known source
+# MAGIC closing balance (`source_closing_qty IS NOT NULL`, i.e. not the last day in the feed) has
+# MAGIC a nonzero `reconciliation_variance_qty`. This is the KPI contract's "Reconciliation
+# MAGIC variance" metric, enforced as a release gate rather than just reported.
 
 # COMMAND ----------
 dbutils.widgets.text("run_id", "local-test")
+dbutils.widgets.text("gold_schema", "scil_gold")
 run_id = dbutils.widgets.get("run_id")
+gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 
-snapshot = spark.table(f"{CATALOG}.scil_gold.fact_inventory_snapshot")
+snapshot = spark.table(f"{CATALOG}.{gold_schema}.fact_inventory_snapshot")
 
 # COMMAND ----------
 checkable = snapshot.filter("source_closing_qty IS NOT NULL")

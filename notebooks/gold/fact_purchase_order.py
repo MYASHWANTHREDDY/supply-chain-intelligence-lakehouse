@@ -13,13 +13,15 @@ from delta.tables import DeltaTable
 from pyspark.sql import functions as F
 
 dbutils.widgets.text("run_id", "local-test")
+dbutils.widgets.text("gold_schema", "scil_gold")
 run_id = dbutils.widgets.get("run_id")
+gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 started_at = datetime.now(timezone.utc)
 
 po = spark.table(f"{CATALOG}.scil_silver.purchase_order_line")
-dim_supplier = spark.table(f"{CATALOG}.scil_gold.dim_supplier")
-dim_product = spark.table(f"{CATALOG}.scil_gold.dim_product")
+dim_supplier = spark.table(f"{CATALOG}.{gold_schema}.dim_supplier")
+dim_product = spark.table(f"{CATALOG}.{gold_schema}.dim_product")
 rows_read = po.count()
 
 # COMMAND ----------
@@ -52,7 +54,7 @@ fact_df = (
     .withColumn("_source_run_id", F.lit(run_id))
 )
 
-target = DeltaTable.forName(spark, f"{CATALOG}.scil_gold.fact_purchase_order")
+target = DeltaTable.forName(spark, f"{CATALOG}.{gold_schema}.fact_purchase_order")
 (
     target.alias("t")
     .merge(fact_df.alias("s"), "t.po_id = s.po_id AND t.line_id = s.line_id")
@@ -63,10 +65,11 @@ target = DeltaTable.forName(spark, f"{CATALOG}.scil_gold.fact_purchase_order")
 rows_written = fact_df.count()
 
 # COMMAND ----------
-spark.sql(f"""
-    INSERT INTO {CATALOG}.scil_audit.entity_run
-    VALUES ('{run_id}', 'purchase_order_line', 'GOLD', 'fact_purchase_order', {rows_read}, {rows_written}, 0, 'SUCCESS',
-            timestamp('{started_at.isoformat()}'), current_timestamp())
-""")
+spark.sql(
+    f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+    "(:run_id, 'purchase_order_line', 'GOLD', 'fact_purchase_order', :rows_read, :rows_written, 0, 'SUCCESS', "
+    ":started_at, current_timestamp())",
+    args={"run_id": run_id, "rows_read": rows_read, "rows_written": rows_written, "started_at": started_at},
+)
 dbutils.jobs.taskValues.set(key="gold_fact_po_status", value="SUCCESS")
 print(f"Gold: FactPurchaseOrder -> {rows_written} rows upserted (run {run_id})")
