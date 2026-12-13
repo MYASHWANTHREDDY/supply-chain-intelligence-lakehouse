@@ -1,22 +1,20 @@
-# Supply Chain Intelligence Lakehouse — Databricks Free Edition
+# Supply Chain Intelligence Lakehouse
 
-![Databricks](https://img.shields.io/badge/Databricks-Free_Edition-FF3621?logo=databricks&logoColor=white)
+![Databricks](https://img.shields.io/badge/Databricks-Lakehouse-FF3621?logo=databricks&logoColor=white)
 ![Delta Lake](https://img.shields.io/badge/Delta_Lake-Medallion_Architecture-00ADD8)
 ![Unity Catalog](https://img.shields.io/badge/Unity_Catalog-Governed-blue)
 ![Compute](https://img.shields.io/badge/Compute-Serverless_only-green)
-![Cost](https://img.shields.io/badge/Cost-%240-success)
 ![Entities](https://img.shields.io/badge/Entities-8%2F8_verified-brightgreen)
 
 A synthetic supply-chain lakehouse (sales, inventory, suppliers, shipments, purchase
-orders) built on a real Databricks Free Edition workspace: zero-cost, serverless-only,
-Unity Catalog, medallion architecture, SCD2 dimensions, Lakeflow Jobs orchestration.
+orders) built on Databricks: serverless compute, Unity Catalog, medallion architecture,
+SCD2 dimensions, Lakeflow Jobs orchestration.
 
 ## Problem
 
 Demonstrate incremental Delta processing, dimensional modeling (SCD2), data quality gates
-and inventory reconciliation on Databricks, without any paid resources — contrasting with
-an earlier Microsoft Fabric version of this portfolio project. No Fabric, ADF, ADLS, Azure
-deployment or Power BI Direct Lake involved.
+and inventory reconciliation on Databricks — a governed lakehouse covering ingestion
+through analytics for a multi-entity supply chain domain.
 
 ## Architecture
 
@@ -116,7 +114,7 @@ tradeoffs, including two real bugs found and fixed during testing.
 ## Setup
 
 ```bash
-databricks auth login --host <your-free-edition-workspace-url> --profile free-edition
+databricks auth login --host <your-workspace-url> --profile free-edition
 ```
 
 See `docs/runbook.md` for one-time catalog/schema/volume/table setup (already done for this
@@ -168,7 +166,7 @@ docs/screenshots/      pipeline/dashboard screenshots referenced above + capture
 <details>
 <summary><strong>Known limitations</strong></summary>
 
-- Catalog creation via CLI failed on Free Edition's default-storage model; used schemas
+- Catalog creation via CLI failed on this workspace's default-storage model; used schemas
   inside the existing `workspace` catalog instead (see `docs/decisions.md`).
 - No separate test principal available to verify row-level access denial; documented as
   blocked, not claimed.
@@ -191,7 +189,7 @@ current-dimension joins, and why it matters for historical correctness; inventor
 reconciliation as an *enforced* release gate, not just a reported number, against an
 independently-computed ground truth; two real bugs found and fixed during testing (a
 too-narrow duplicate-file dedup key, and a missing-file-in-a-partial-batch crash) and how
-each was diagnosed without corrupting already-published Gold rows; Free Edition's
+each was diagnosed without corrupting already-published Gold rows; this workspace's
 serverless-only, catalog-storage-root constraints.
 
 </details>
