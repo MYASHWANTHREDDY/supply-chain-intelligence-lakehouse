@@ -190,11 +190,15 @@ if rejected > 0:
     )
 
 # COMMAND ----------
-spark.sql(f"""
-    INSERT INTO {CATALOG}.scil_audit.entity_run
-    VALUES ('{run_id}', '{entity}', 'SILVER', 'full_bronze_sweep', {rows_read}, {rows_written}, {rejected}, 'SUCCESS',
-            timestamp('{started_at.isoformat()}'), current_timestamp())
-""")
+spark.sql(
+    f"INSERT INTO {CATALOG}.scil_audit.entity_run VALUES "
+    "(:run_id, :entity, 'SILVER', 'full_bronze_sweep', :rows_read, :rows_written, :rejected, 'SUCCESS', "
+    ":started_at, current_timestamp())",
+    args={
+        "run_id": run_id, "entity": entity, "rows_read": rows_read,
+        "rows_written": rows_written, "rejected": rejected, "started_at": started_at,
+    },
+)
 dbutils.jobs.taskValues.set(key="silver_status", value="SUCCESS")
 dbutils.jobs.taskValues.set(key="silver_rows_written", value=rows_written)
 print(f"Silver: {entity} -> {rows_written} current rows, {rejected} quarantined (run {run_id})")
