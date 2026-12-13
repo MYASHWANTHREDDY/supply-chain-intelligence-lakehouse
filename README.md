@@ -12,9 +12,14 @@ SCD2 dimensions, Lakeflow Jobs orchestration.
 
 ## Problem
 
-Demonstrate incremental Delta processing, dimensional modeling (SCD2), data quality gates
-and inventory reconciliation on Databricks — a governed lakehouse covering ingestion
-through analytics for a multi-entity supply chain domain.
+Supply chain data — suppliers, purchase orders, shipments, sales, inventory movements —
+typically lives in disconnected, inconsistent sources, making it hard to trust historical
+answers (what was a supplier's lead time *as of* a given order?) or catch bad records
+before they corrupt downstream numbers. This project builds a governed lakehouse that
+unifies all 8 entities through Bronze/Silver/Gold, enforces data quality and inventory
+reconciliation as pipeline gates rather than after-the-fact reports, and models
+slowly-changing dimensions (SCD2) so historical facts join against dimension values as
+they were at the time.
 
 ## Architecture
 
