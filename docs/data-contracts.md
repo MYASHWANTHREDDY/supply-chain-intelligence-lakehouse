@@ -67,4 +67,41 @@ itself; only an actual RETURN movement does.
 | `batch_04_duplicate` | byte-identical re-upload of `batch_01_initial/supplier.csv` under a different batch path — must dedupe by checksum, not by batch path |
 
 Each batch directory has an `expected.json` with the row counts / aggregates / scenario
-parameters a test or manual check should assert against.
+parameters a test or manual check should assert against. A batch does not need every
+entity's file - Bronze treats a missing file as `NO_FILE` (nothing to do), not a failure.
+
+## Gold tables
+
+| Table | Grain | Notes |
+|---|---|---|
+| DimSupplier | supplier_id + version | SCD2: name, region, lead_time_days |
+| DimProduct | product_id + version | SCD2: sku, category, unit_cost, active (`country` accepted at Bronze/Silver, not modeled here - see decisions.md) |
+| DimLocation | location_id | plain upsert, no history (attributes never change in this fixture) |
+| DimDate | date | generated calendar, not sourced from an entity |
+| FactSales | sale_id + line_id | as-of joined to DimProduct on `sale_ts`; `net_amount` = gross for COMPLETED, 0 for CANCELLED, -gross for RETURNED |
+| FactPurchaseOrder | po_id + line_id | as-of joined to DimSupplier/DimProduct on the line's own `updated_at` |
+| FactShipment | shipment_id + line_id | carries the PO line's `promised_date`; `on_time_flag` = receive_date <= promised_date; `fill_rate_line` = received_qty/shipped_qty |
+| FactInventoryMovement | movement_id | as-of joined to DimProduct for `unit_cost`; `value` = signed_qty * unit_cost |
+| FactInventorySnapshot | product_id + location_id + date | the reconciliation capstone - see below |
+
+## Silver quarantine tables
+
+One `<entity>_quarantine` table per entity, append-only: every Silver run that finds invalid
+rows appends another record of the rejection, it does not deduplicate across runs. This
+mirrors `file_manifest`/`entity_run`'s per-run audit design - quarantine is an audit log of
+*attempts*, not a deduplicated current state. Verified with real invalid rows (missing FK,
+negative quantity) in `sales_line_quarantine`; see `docs/resume-evidence.md`.
+
+## KPI contract (spec section 7, implemented in `sql/analytics/kpis.sql`)
+
+| Metric | Source | Notes |
+|---|---|---|
+| Stockout rate | FactInventorySnapshot x DimProduct(active) | `computed_closing_qty <= 0` |
+| Inventory turnover | FactSales(cogs) / FactInventorySnapshot(source_opening_value) | avg inventory valued at the independent ground truth |
+| Supplier lead time | FactPurchaseOrder x FactShipment x DimSupplier | `order_date` is not part of the purchase_order_line contract (only `promised_date` is) - reconstructed as `promised_date - supplier.lead_time_days`, which is exact for this generator |
+| On-time delivery | FactShipment.on_time_flag | eligible = has both receive_date and promised_date |
+| Fill rate | FactPurchaseOrder x FactShipment | CANCELLED PO lines excluded (never shipped, not a 0% fill) |
+| Reconciliation variance | FactInventorySnapshot | enforced as a hard release gate in `notebooks/quality/reconcile_inventory.py`, not just reported |
+
+All ratios use `try_divide` so a zero denominator returns `NULL`, per the spec's "handle
+zero denominators as blank/null" rule.

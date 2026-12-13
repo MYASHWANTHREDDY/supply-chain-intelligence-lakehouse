@@ -33,11 +33,16 @@ databricks experimental aitools tools query --file sql/ddl/audit.sql ... --outpu
 
 ## 3. Upload a batch
 
+Upload every CSV the batch directory actually has (a batch does not need every entity's
+file - see `docs/data-contracts.md`):
+
 ```bash
 BATCH=batch_01_initial
-databricks fs mkdirs "dbfs:/Volumes/workspace/scil_bronze/raw_batches/${BATCH}" --profile free-edition
-databricks fs cp "data/generated/${BATCH}/supplier.csv" \
-  "dbfs:/Volumes/workspace/scil_bronze/raw_batches/${BATCH}/supplier.csv" --profile free-edition
+databricks fs mkdir "dbfs:/Volumes/workspace/scil_bronze/raw_batches/${BATCH}" --profile free-edition
+for f in data/generated/${BATCH}/*.csv; do
+  databricks fs cp "$f" "dbfs:/Volumes/workspace/scil_bronze/raw_batches/${BATCH}/$(basename "$f")" \
+    --overwrite --profile free-edition
+done
 ```
 
 ## 4. Deploy and run the job
@@ -45,31 +50,43 @@ databricks fs cp "data/generated/${BATCH}/supplier.csv" \
 ```bash
 databricks bundle validate -t dev --profile free-edition
 databricks bundle deploy -t dev --profile free-edition
-databricks bundle run scil_vertical_slice -t dev --profile free-edition --params batch_path=batch_01_initial
+databricks bundle run scil_full_pipeline -t dev --profile free-edition --params batch_path=batch_01_initial
 ```
 
-Re-run with `batch_path=batch_02_corrections` then `batch_path=batch_04_duplicate` to
-exercise the SCD2-change and duplicate-dedupe scenarios against the same job.
+Re-run with `batch_path=batch_02_corrections`, then `batch_03_invalid`, then
+`batch_04_duplicate` to exercise the correction/SCD2-change, invalid-row-quarantine and
+duplicate-dedupe scenarios against the same job. `scil_vertical_slice` (supplier only) is a
+faster single-entity regression check when you don't need the whole DAG.
 
 ## 5. Inspect results
 
 ```bash
 databricks experimental aitools tools query \
   "SELECT * FROM workspace.scil_audit.pipeline_run ORDER BY started_at DESC" \
-  "SELECT * FROM workspace.scil_gold.dim_supplier ORDER BY supplier_id, version_no" \
+  --output json --profile free-edition
+
+databricks experimental aitools tools query \
+  "SELECT * FROM workspace.scil_audit.entity_run WHERE run_id = '<run_id>' ORDER BY entity, stage" \
   --output json --profile free-edition
 ```
 
 Or the Jobs UI: the run URL is printed by `bundle run`.
 
-## 6. Reprocessing a selected batch
+## 6. Run the KPI queries
+
+```bash
+# one statement per file (the CLI accepts one SQL statement per --file); see sql/analytics/kpis.sql
+databricks experimental aitools tools query --file <split-statement>.sql --profile free-edition
+```
+
+## 7. Reprocessing a selected batch
 
 Bronze dedupes by file checksum (`file_id` + `checksum` in `scil_audit.file_manifest`), not
 by batch path or run id — re-running the job with the same `batch_path` is always safe. To
 force a true re-ingest of an already-processed file (e.g. after fixing a bad upload), delete
 its row from `scil_audit.file_manifest` first; Bronze will then treat the next run as new.
 
-## 7. Stopping a run / cleanup
+## 8. Stopping a run / cleanup
 
 ```bash
 databricks jobs cancel-run <run-id> --profile free-edition          # stop an in-flight run

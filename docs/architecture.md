@@ -16,23 +16,37 @@ Silver notebook (notebooks/silver/merge_silver.py)
   - MERGE into workspace.scil_silver.<entity> (newer-updated_at-wins)
       v
 Gold notebook (notebooks/gold/<table>.py)
-  - dimensions: SCD2 (effective_from/to, current_flag) vs. Silver's current snapshot
+  - dimensions: SCD2 for supplier/product (effective_from/to, current_flag vs. Silver's
+    current snapshot); plain upsert for location (no history); generated for date
   - facts/snapshots: as-of joins to dimension history (not current-dimension join)
       v
 Quality gate (notebooks/quality/reconcile_*.py)
   - asserts invariants (exactly one current version per key, contiguous non-overlapping
-    intervals, reconciliation identity); only on pass does pipeline_run reach SUCCESS
+    intervals, inventory reconciliation identity); failure blocks commit_run
       v
-Databricks SQL warehouse: ad-hoc queries, KPIs, dashboard
+commit_run: only runs if every upstream task succeeded -> pipeline_run = SUCCESS
+      v
+Databricks SQL warehouse: ad-hoc queries, KPIs (sql/analytics/kpis.sql)
 ```
 
-Orchestration: one Lakeflow Job per vertical slice (`resources/*.yml`, deployed via DABs),
-sequential tasks on serverless compute, `{{job.run_id}}` as the run identifier threaded
-through every audit row. `init_run` writes a `RUNNING` row to `pipeline_run`; the last task
-on the success path (`reconcile_*`) flips it to `SUCCESS`; a `mark_failed` task
-(`run_if: AT_LEAST_ONE_FAILED`) flips it to `FAILED` on any upstream failure, leaving
-whatever was already published in place (no cross-table atomicity is assumed or needed,
-since nothing commits a "final" state until reconciliation passes).
+Orchestration: one Lakeflow Job (`resources/full_pipeline_job.yml`, deployed via DABs) - a
+~29-task DAG over serverless compute, `{{job.run_id}}` threaded through every audit row as
+the run identifier. `init_run` writes a `RUNNING` row to `pipeline_run`. Bronze tasks for all
+8 entities run in parallel after `init_run`; Silver tasks depend on their own Bronze task
+plus the Silver tasks of any entity they foreign-key-check against (so `silver_product` and
+`silver_location` complete before `silver_sales_line`, which validates both FKs). Gold
+dimensions depend on their Silver table; Gold facts depend on the dimensions they as-of-join
+plus their own Silver table. `commit_run` (the only task with every terminal node as a
+dependency, default `run_if: ALL_SUCCESS`) is the single point that flips `pipeline_run` to
+`SUCCESS`; `mark_failed` (`run_if: AT_LEAST_ONE_FAILED`, depends on everything) flips it to
+`FAILED` on any failure, leaving whatever was already published in place untouched (no
+cross-table atomicity is assumed or needed, since nothing is considered "final" until
+`commit_run` runs). A smaller `resources/vertical_slice_job.yml` (supplier only) is kept as a
+fast single-entity regression check.
+
+A batch directory does not have to contain every entity's file - Bronze treats a missing
+file for an entity as `NO_FILE` (nothing to do this run), not a failure, since a corrections
+batch typically only uploads the entities that actually changed.
 
 ## Why schemas in `workspace`, not a dedicated catalog
 
@@ -57,7 +71,12 @@ No classic clusters, no instance types or autoscale configuration anywhere in th
 - **Gold (SCD2)**: a new version is created only when the attribute hash of the latest
   Silver row differs from the current Gold version's hash. Rerunning with unchanged Silver
   input writes zero rows.
+- **Gold (facts)**: upserted by their natural grain key (e.g. `sale_id, line_id`), so
+  reprocessing the same Silver rows replaces the same fact rows rather than duplicating them.
 
-This means the vertical slice's three test runs — initial load, a correction batch, and a
-byte-identical duplicate batch — are safe to run in that order, or to retry any one of them,
-without manual cleanup.
+This was exercised for real, not just by design: `batch_01_initial`, `batch_02_corrections`
+and `batch_03_invalid` were each run through the full 29-task job; `batch_03_invalid`'s
+`sales_line.csv` was (due to a harness retry) actually submitted as two separate job runs
+against the identical file, and both produced the same final state - Bronze reported
+`SKIPPED_DUPLICATE` on the second, Silver still rejected exactly the 2 bad rows, Gold's
+`fact_sales` still held exactly 3000 rows, not 6000. See `docs/resume-evidence.md`.

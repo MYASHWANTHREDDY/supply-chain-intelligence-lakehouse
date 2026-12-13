@@ -24,38 +24,51 @@ Status values: `existing-verified`, `planned`, `implemented-unverified`, `verifi
 | All 8 entity contracts (product, supplier, location, purchase_order_line, shipment_line, sales_line, inventory_movement, inventory_opening) | `src/generator/` produces all 8 as deterministic seeded CSVs; columns documented in `config/entities.json` | verified (local) |
 | Referential consistency (PO→supplier/product, shipment→PO, movement signs, transfer pairing) | Enforced by construction + asserted in `tests/unit/test_generator.py` (12/12 passing) | verified (local) |
 | No negative stock unless flagged anomaly | Demand-driven transfer sizing achieves 0 clips on seed 42 (`negative_balance_clips: 0` in `expected.json`); clip safety net still in code | verified (local) |
-| Known-difference batches: duplicate file, schema drift, late shipment, corrected order, supplier attribute change, missing FK, invalid quantity | All 7 generated into `batch_02_corrections`, `batch_03_invalid`, `batch_04_duplicate` with an `expected.json` per batch | implemented-unverified (not yet run through ingestion) |
+| Known-difference batches: duplicate file, schema drift, late shipment, corrected order, supplier attribute change, missing FK, invalid quantity | All 7 generated into `batch_02_corrections`, `batch_03_invalid`, `batch_04_duplicate`; all 7 run through real ingestion (see evidence ledger) | verified |
 | Seeded runs reproduce checksums/aggregates | `tests/unit/test_generator.py::TestDeterminism` — same seed ⇒ identical file checksums | verified (local) |
 | API extraction (suppliers, pagination/cursor, 429/5xx simulation) | Not built — file-batch path is the primary path per spec; API path is explicitly optional | planned |
 
-## Ingestion / Bronze / Silver / Gold (spec §4–§6) — vertical slice: `supplier` only
+## Ingestion / Bronze / Silver / Gold (spec §4–§6) — all 8 entities
 
 | Requirement | Current state | Status |
 |---|---|---|
-| Upload batch to volume | `databricks fs cp` to `/Volumes/workspace/scil_bronze/raw_batches/<batch>/` | verified |
-| Audit tables (`pipeline_run`, `entity_run`, `watermark`, `file_manifest`) | created, `watermark` not yet written to (not needed until incremental-bounds entities land) | implemented-unverified (watermark table itself: existing-verified; its use: planned) |
-| Parameterized Bronze notebook (checksum/manifest dedupe, additive schema drift policy) | `notebooks/bronze/ingest_bronze.py`, run 3x (initial/correction/duplicate) | verified — see `docs/resume-evidence.md` |
-| Silver MERGE (dedup by key+version, newer-wins, quarantine) | `notebooks/silver/merge_silver.py` | verified for newer-wins; quarantine path implemented but not yet exercised against a real invalid-supplier row (see gap below) |
-| Gold dimensional model: SCD2 | `notebooks/gold/dim_supplier_scd2.py` + `notebooks/quality/reconcile_supplier.py` | verified: one current version per key, non-overlapping intervals, correct historical version created from a stale/newer update |
-| Lakeflow Job orchestrating the chain | `resources/vertical_slice_job.yml`, DABs-deployed | verified: 3 real runs, all `TERMINATED SUCCESS` |
-| Facts, inventory snapshot reconciliation, remaining 7 entities | generator output exists; notebooks not written | planned |
-| Silver quarantine path exercised with an actual invalid row | code path exists (`invalid_df` branch) but no supplier batch in this repo currently fails `validate()` | implemented-unverified |
+| Upload batch to volume | `databricks fs cp` to `/Volumes/workspace/scil_bronze/raw_batches/<batch>/`, all batches/entities uploaded | verified |
+| Audit tables (`pipeline_run`, `entity_run`, `watermark`, `file_manifest`) | created and written every run; `watermark` table exists but still unused (full-Bronze-rescan design means it is not needed at this scale - see `docs/decisions.md`) | verified except `watermark` use: planned |
+| Parameterized Bronze notebook, all 8 entities (checksum/manifest dedupe, additive schema drift policy, missing-file-is-not-failure) | `notebooks/bronze/ingest_bronze.py`, one generic notebook, run against `batch_01_initial`/`batch_02_corrections`/`batch_03_invalid` | verified — see `docs/resume-evidence.md` |
+| Silver MERGE, all 8 entities (dedup by key+version, newer-wins, FK validation, quarantine) | `notebooks/silver/merge_silver.py` | verified: newer-wins (supplier, PO correction, late shipment), FK quarantine exercised with real invalid sales rows (missing FK + negative qty), 0 rejects on valid batches |
+| Gold dimensional model: SCD2 (supplier, product), plain dims (location, date) | `notebooks/gold/dim_scd2.py`, `dim_location.py`, `dim_date.py` + `notebooks/quality/reconcile_scd2.py` | verified: one current version per key, non-overlapping intervals, correct historical version from a stale/newer update, idempotent reruns write 0 rows |
+| Gold facts (Sales, PurchaseOrder, Shipment, InventoryMovement) | `notebooks/gold/fact_*.py` | verified: row counts match generator `expected.json` exactly; corrected PO line and late-shipment correction both verified to propagate through to the fact row by direct query |
+| FactInventorySnapshot + reconciliation against the independent ground-truth `inventory_opening` | `notebooks/gold/fact_inventory_snapshot.py` + `notebooks/quality/reconcile_inventory.py` | verified: 0/20680 checkable rows have nonzero variance on the initial-load batch |
+| Lakeflow Job orchestrating the full chain | `resources/full_pipeline_job.yml` (~29 tasks), DABs-deployed; `resources/vertical_slice_job.yml` kept as a fast supplier-only regression check | verified: 5 real runs across 3 batches, all `TERMINATED SUCCESS` (one `SUCCESS_WITH_FAILURES` caught a real bug, fixed, re-verified) |
 
-## KPIs, dashboard, governance, dbt
+## KPIs (spec §7)
 
-All **planned** — not started. Will not be claimed done until run against the actual
-workspace with recorded row counts and query results.
+`sql/analytics/kpis.sql` - all 6 metrics run against real Gold tables with real numbers
+recorded in `docs/resume-evidence.md`: stockout rate, inventory turnover, supplier lead time
+(per supplier), on-time delivery rate, fill rate, reconciliation variance. Status: **verified**.
+
+Dashboard: **planned, not built** - the SQL queries are verified; a Databricks SQL dashboard
+wrapping them was not attempted in this pass.
+
+## Governance / dbt
+
+- Table comments, schema lineage docs: **verified** (every DDL statement has a `COMMENT`;
+  `docs/architecture.md`/`docs/data-contracts.md` document lineage).
+- Row-level access tests with a separate test principal: **blocked** - single-owner Free
+  Edition account, no second principal available.
+- dbt-databricks integration: **planned, not attempted** - Gold is plain PySpark/Spark SQL,
+  which the spec explicitly allows as the non-dbt path.
 
 ## Scope decision and what's next
 
-Vertical slice complete and verified end-to-end on real Free Edition compute: one entity
-(`supplier`) through Bronze -> Silver -> Gold (SCD2) -> quality gate -> SQL query, plus the
-three required replay scenarios (initial load, corrected/newer-wins update, duplicate-file
-dedupe). A real bug (dedup key scoped too narrowly) was found and fixed during this slice;
-see `docs/decisions.md` and `docs/resume-evidence.md`.
+All 8 entities now run end-to-end through Bronze -> Silver -> Gold on real Free Edition
+serverless compute: dimensions (2 SCD2, 1 plain, 1 generated), 5 facts, inventory
+reconciliation, and all 6 KPIs - evidenced with real run IDs and query results in
+`docs/resume-evidence.md`. Two real bugs were found and fixed while widening scope (see
+`docs/decisions.md`): a missing-file-in-a-partial-batch crash, and (from the earlier vertical
+slice) a too-narrow duplicate-file dedup key.
 
-Next, in priority order per the spec's phase plan: (1) widen Bronze/Silver to the remaining
-reference + transaction entities using the same pattern, (2) build the fact tables and
-`FactInventorySnapshot` reconciliation against the generator's independent ground truth,
-(3) KPI SQL and a small dashboard, (4) governance/evidence polish. Not started in this
-session; left as `planned` rather than claimed done.
+Remaining, explicitly deferred rather than claimed done: a Databricks SQL dashboard,
+dbt-databricks integration, row-level access tests (blocked, not just undone), and active
+`watermark` table usage (the full-Bronze-rescan design makes it currently redundant at this
+data volume).

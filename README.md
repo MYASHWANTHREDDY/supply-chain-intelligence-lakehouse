@@ -16,20 +16,30 @@ deployment or Power BI Direct Lake involved.
 See `docs/architecture.md`. In short: local deterministic generator -> CSV batch uploaded
 to a Unity Catalog volume -> parameterized Bronze notebook -> Silver MERGE (dedup,
 validate, newer-wins) -> Gold (SCD2 dimensions / facts) -> quality gate -> SQL warehouse.
-Orchestrated by one Lakeflow Job per vertical slice, deployed via Databricks Asset Bundles.
+Orchestrated by one ~29-task Lakeflow Job covering all 8 entities, deployed via Databricks
+Asset Bundles.
 
 ## Status
 
-**Vertical slice verified end-to-end on actual Databricks compute** for the `supplier`
-entity: initial load, a corrected/newer-wins attribute update (SCD2), and a duplicate-file
-replay (checksum dedupe) all ran as real job runs with recorded row counts. See
-`docs/resume-evidence.md` for run IDs and results, `docs/implementation-plan.md` for the
-full gap analysis (what's verified vs. planned), and `docs/decisions.md` for design
-tradeoffs, including a dedup bug found and fixed during testing.
+**All 8 entities verified end-to-end on actual Databricks serverless compute**: Bronze ->
+Silver -> Gold for product, supplier, location, purchase orders, shipments, sales,
+inventory movements and the independent inventory-opening snapshot. Gold holds 2 SCD2
+dimensions (supplier, product), 2 plain dimensions (location, date), 5 fact tables, and an
+inventory-reconciliation fact that checks out to exactly zero variance against the
+generator's independent ground truth. All 6 KPI queries from the spec run against real data
+with recorded results. Orchestrated by one ~29-task Lakeflow Job
+(`resources/full_pipeline_job.yml`), run 5 times across 3 different batches (initial load,
+corrections, invalid rows) - every known-difference scenario in the spec (duplicate file,
+schema drift, stale-vs-newer update, corrected order, late shipment, missing FK, invalid
+quantity) was exercised against real ingestion, not just unit-tested locally.
 
-The remaining 7 source entities, fact tables, inventory-snapshot reconciliation, KPI SQL
-and dashboard are **not yet built** — the generator already produces their fixtures
-(`src/generator/`), but Bronze/Silver/Gold notebooks for them are planned, not implemented.
+See `docs/resume-evidence.md` for run IDs and results, `docs/implementation-plan.md` for the
+full gap analysis (what's verified vs. planned), and `docs/decisions.md` for design
+tradeoffs, including two real bugs found and fixed during testing.
+
+**Not built**: a Databricks SQL dashboard (the underlying KPI queries are verified),
+dbt-databricks integration, and row-level access tests (blocked - single-owner account, no
+second test principal).
 
 ## Setup
 
@@ -47,10 +57,12 @@ python3 -m src.generator.main --seed 42 --scale small --out data/generated
 python3 -m unittest tests.unit.test_generator -v
 
 databricks bundle deploy -t dev --profile free-edition
-databricks bundle run scil_vertical_slice -t dev --profile free-edition --params batch_path=batch_01_initial
+databricks bundle run scil_full_pipeline -t dev --profile free-edition --params batch_path=batch_01_initial
 ```
 
-Full command sequence, including the two follow-up scenario runs, in `docs/runbook.md`.
+Full command sequence, including upload and the follow-up scenario batches, in
+`docs/runbook.md`. `scil_vertical_slice` (supplier only) is a faster single-entity
+regression job kept alongside the full pipeline.
 
 ## Tests
 
@@ -65,18 +77,19 @@ python3 -m unittest tests.unit.test_generator -v
 
 No integration tests against live Databricks compute yet beyond the manual verification
 recorded in `docs/resume-evidence.md` — automating those (e.g. a CLI-driven assertion
-script that queries `scil_gold.dim_supplier` after each job run) is planned, not done.
+script that queries Gold after each job run) is planned, not done.
 
 ## Repository layout
 
 ```
-src/generator/      deterministic synthetic source batches (stdlib only, no dependencies)
-notebooks/           Bronze/Silver/Gold/quality notebooks, deployed via DABs
-sql/ddl/             Delta table DDL for audit + supplier (vertical slice)
-resources/           Databricks Asset Bundle job definitions (see jobs/README.md)
-config/entities.json source-of-truth entity contracts
-tests/unit/          generator unit tests
-docs/                architecture, data contracts, decisions, runbook, evidence ledger, this plan
+src/generator/        deterministic synthetic source batches (stdlib only, no dependencies)
+notebooks/             Bronze/Silver/Gold/quality notebooks, deployed via DABs
+sql/ddl/               Delta table DDL for all 8 entities + Gold dims/facts
+sql/analytics/kpis.sql the 6 spec KPI queries, run against real Gold tables
+resources/             Databricks Asset Bundle job definitions (see jobs/README.md)
+config/entities.json   source-of-truth entity contracts
+tests/unit/            generator unit tests
+docs/                  architecture, data contracts, decisions, runbook, evidence ledger, this plan
 ```
 
 ## Known limitations
@@ -87,14 +100,20 @@ docs/                architecture, data contracts, decisions, runbook, evidence 
   blocked, not claimed.
 - Silver re-scans the full Bronze table per entity per run rather than reading only new
   rows — a deliberate scale tradeoff for a small fixture, documented in `docs/decisions.md`.
-- No dbt-databricks integration attempted yet; Gold is plain Spark SQL / PySpark.
+- No dbt-databricks integration attempted; Gold is plain Spark SQL / PySpark.
+- No Databricks SQL dashboard built; the KPI SQL queries it would wrap are verified.
+- `watermark` audit table exists but is unused — redundant at this row-count scale given the
+  full-Bronze-rescan design (see `docs/decisions.md`).
 
 ## Interview talking points
 
 Managed storage vs. SQL Warehouse compute; Delta transaction boundaries and why Gold
 assumes no cross-table atomicity; idempotent MERGE with a strict "newer version wins"
 condition; SCD2 effective_from/effective_to semantics (and why effective_from is business
-event time, not pipeline wall-clock time); a real bug found in checksum-based dedup
-(scoped by batch path instead of checksum+entity) and how it was diagnosed and fixed
-without corrupting already-published Gold rows; Free Edition's serverless-only, catalog-
-storage-root constraints.
+event time, not pipeline wall-clock time); as-of (event-time) fact-to-dimension joins vs.
+current-dimension joins, and why it matters for historical correctness; inventory
+reconciliation as an *enforced* release gate, not just a reported number, against an
+independently-computed ground truth; two real bugs found and fixed during testing (a
+too-narrow duplicate-file dedup key, and a missing-file-in-a-partial-batch crash) and how
+each was diagnosed without corrupting already-published Gold rows; Free Edition's
+serverless-only, catalog-storage-root constraints.

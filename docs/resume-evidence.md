@@ -17,9 +17,19 @@ Workspace: Databricks Free Edition, profile `free-edition`, host
 | Lakeflow Job orchestration (DAG, sequential tasks, serverless, parameterized) | `resources/vertical_slice_job.yml`, deployed via DABs | `databricks bundle run scil_vertical_slice -t dev` x3 | see above | All 3 runs `TERMINATED SUCCESS`; `pipeline_run` shows `RUNNING`->`SUCCESS` per run | 2026-12-11 | verified |
 | Idempotency / replay safety | design: Bronze append+dedupe, Silver full-rescan MERGE, Gold hash-compare | 3 sequential runs above (initial, correction, duplicate) in one job, no manual cleanup between them | see above | correct final state after all 3 | 2026-12-11 | verified |
 | Bug found & fixed during testing: Bronze dedup was scoped by `batch_path`, missed cross-batch duplicates | `docs/decisions.md` | buggy run 143897415794471 (SUCCESS instead of SKIPPED_DUPLICATE, 10 redundant Bronze rows); fixed, bad rows deleted, re-run (718837229703293) correct | 143897415794471 (bad), 718837229703293 (fixed) | documented, corrected, re-verified | 2026-12-11 | verified |
-| Remaining 7 entities' Bronze/Silver/Gold (product, location, PO, shipment, sales, movement, inventory snapshot) | generator output exists; notebooks not yet written | — | — | — | — | planned |
-| KPI SQL / dashboard | — | — | — | — | — | planned |
+| All 8 entities' Bronze/Silver, full initial load | `notebooks/bronze/ingest_bronze.py`, `notebooks/silver/merge_silver.py` (generalized) | `databricks bundle run scil_full_pipeline --params batch_path=batch_01_initial` | 522714102241994 | every entity's row count matches `expected.json` exactly (product 60, location 8, PO 220, shipment 252, sales 3000, movement 3876, opening 21150); 0 rejected | 2026-12-12 | verified |
+| Gold dims (DimProduct SCD2, DimLocation, DimDate) + all 5 facts | `notebooks/gold/dim_scd2.py`, `dim_location.py`, `dim_date.py`, `fact_*.py` | same run | 522714102241994 | all 9 Gold tables populated at expected row counts; `reconcile_scd2`/`reconcile_inventory` passed | 2026-12-12 | verified |
+| FactInventorySnapshot reconciliation vs. independent ground truth | `notebooks/gold/fact_inventory_snapshot.py`, `notebooks/quality/reconcile_inventory.py` | `SELECT count(*) FROM fact_inventory_snapshot WHERE source_closing_qty IS NOT NULL AND reconciliation_variance_qty != 0` | 522714102241994 | `0` violations out of `20680` checkable product/location/day rows | 2026-12-12 | verified |
+| Corrected PO line propagates through to Gold fact | `notebooks/gold/fact_purchase_order.py` | `SELECT * FROM fact_purchase_order WHERE po_id='PO-00001'` | 836938633016241 | `ordered_qty=479` (original 429 + 50), `status='OPEN'`, `updated_at`=correction timestamp — stale version not present | 2026-12-12 | verified |
+| Late-shipment correction propagates through to Gold fact | `notebooks/gold/fact_shipment.py` | `SELECT * FROM fact_shipment WHERE shipment_id='SHIP-00001'` | 836938633016241 | `receive_date` = `2026-09-27` (original `2026-09-17` + the scenario's 10-day push), `on_time_flag=false` | 2026-12-12 | verified |
+| Additive schema drift (product.country) accepted, not modeled as an attribute change | `notebooks/bronze/ingest_bronze.py`, `notebooks/gold/dim_scd2.py` | `SELECT product_id, country FROM bronze.product WHERE country IS NOT NULL`; `SELECT rows_written FROM entity_run WHERE entity='product' AND stage='GOLD'` | 836938633016241 | 5 rows show `country='US'` in Bronze; Gold `dim_product` `rows_written=0` for this run (correctly not a tracked-attribute change) | 2026-12-12 | verified |
+| Silver quarantine with a real invalid-FK row and a real invalid-quantity row | `notebooks/silver/merge_silver.py`, `sales_line_quarantine` | `databricks bundle run ... --params batch_path=batch_03_invalid`; `SELECT * FROM sales_line_quarantine` | 741213112908416 (and 253717900487863, see bug note below) | both `SALE-ANOM01` (missing FK `PROD-99999`) and `SALE-ANOM02` (`sold_qty=-3`) quarantined with reason; neither present in Silver or `fact_sales` | 2026-12-12 | verified |
+| Duplicate-run / replay safety (general, not supplier-specific) | full job design | an unplanned duplicate trigger actually submitted `batch_03_invalid` as two separate job runs against the identical file | 253717900487863, 741213112908416 | both `TERMINATED SUCCESS`; 2nd run's Bronze reported `SKIPPED_DUPLICATE`; `fact_sales` held exactly 3000 rows after both runs, not 6000; quarantine table received one audit append per run (by design — see `docs/decisions.md`) | 2026-12-12 | verified |
+| All 6 KPI queries run against real Gold data | `sql/analytics/kpis.sql` | `databricks experimental aitools tools query --file <kpi>.sql` | n/a (ad-hoc query) | stockout rate 10.10% (2109/20880); inventory turnover 80.29x; supplier lead time 5.1-23.5 days by supplier; on-time delivery 26.19% (66/252); fill rate 99.83% (52079/52168); reconciliation variance 0/20680 | 2026-12-12 | verified |
+| Lakeflow Job orchestrating all 8 entities (~29 tasks, parallel Bronze/Silver, dependent Gold) | `resources/full_pipeline_job.yml`, DABs-deployed | `databricks bundle run scil_full_pipeline -t dev` x5 across 3 batches | 522714102241994, 855320119519767 (failed), 836938633016241, 253717900487863, 741213112908416 | 4/5 `TERMINATED SUCCESS`; 1 `SUCCESS_WITH_FAILURES` caught a real bug (below), fixed, re-run clean | 2026-12-12 | verified |
+| Bug found & fixed: a batch with only some entities' files crashed instead of no-op'ing | `docs/decisions.md` | `bronze_location`/`bronze_sales_line`/`bronze_inventory_movement`/`bronze_inventory_opening` all `FAILED` with `NameError: name 'started_at' is not defined` | 855320119519767 (bad) | confirmed `pipeline_run` correctly left `FAILED` (via `mark_failed`), no partial Silver/Gold state; fixed (explicit `NO_FILE` status + variable-ordering fix), redeployed, re-run (836938633016241) `TERMINATED SUCCESS` | 2026-12-12 | verified |
 | dbt-databricks integration | — | — | — | — | — | planned |
+| Databricks SQL dashboard (the KPI queries themselves are verified; a dashboard wrapping them is not built) | — | — | — | — | — | planned |
 | Row-level access tests with separate principals | — | — | — | — | — | blocked (single-owner Free Edition account; no second test principal available) |
 
 ## Owner walkthrough (traced example)
@@ -44,3 +54,52 @@ Workspace: Databricks Free Edition, profile `free-edition`, host
    re-run the scenario — demonstrating that a bad run's blast radius is contained to rows
    tagged with its own run_id.
 5. **Rerun the demonstration**: see `docs/runbook.md` steps 3-5.
+
+## Second walkthrough: inventory reconciliation (the capstone KPI)
+
+1. **Source record**: `data/generated/batch_01_initial/inventory_opening.csv` is the
+   generator's *independent* ground truth - computed directly from the same movement list
+   that also gets uploaded as `inventory_movement.csv`, but written to a separate file and
+   never joined to it inside the generator itself.
+2. **Transformation**: `fact_inventory_movement.py` builds a Gold fact from the movements;
+   `fact_inventory_snapshot.py` independently re-aggregates that fact by
+   (product, location, day) and adds it to the *source's own* opening balance, producing
+   `computed_closing_qty`. It separately reads the source's opening balance for the *next*
+   day as `source_closing_qty`. These two numbers were computed through entirely different
+   code paths (one via Bronze/Silver/Gold movement processing, one via a straight read of
+   the independent snapshot file) and must still agree.
+3. **Target record**: `reconciliation_variance_qty = computed_closing_qty - source_closing_qty`
+   is `0` for all `20680` checkable rows (run `522714102241994`) - not approximately zero,
+   exactly zero, because the underlying data has no noise by construction.
+4. **Enforcement, not just reporting**: `notebooks/quality/reconcile_inventory.py` raises an
+   `AssertionError` (failing the task, blocking `commit_run`) if any checkable row has a
+   nonzero variance - this was wired as a release gate specifically so a future regression
+   in the movement-sign logic would be caught by the pipeline itself, not just by eyeballing
+   a dashboard.
+5. **Rerun the demonstration**:
+   `databricks bundle run scil_full_pipeline --params batch_path=batch_01_initial`, then
+   query `workspace.scil_gold.fact_inventory_snapshot` or run KPI query 6
+   (`sql/analytics/kpis.sql`).
+
+## Third walkthrough: the missing-file failure/recovery (widening to all entities)
+
+1. **What happened**: widening Bronze/Silver to all 8 entities and running against
+   `batch_02_corrections` (which intentionally only uploads 4 of the 8 entities' files)
+   exposed that a missing file had no defined behavior - it hit a `NameError` instead of a
+   deliberate no-op, because `started_at` was referenced before it was assigned in a hastily
+   ordered edit.
+2. **Diagnosis**: `databricks jobs get-run-output <failed task's run_id>` showed the exact
+   Python traceback; `databricks jobs get-run <job run id>` showed exactly which 4 Bronze
+   tasks failed (location, sales_line, inventory_movement, inventory_opening - precisely the
+   4 entities with no file in that batch) and that everything downstream of them was
+   correctly `SKIPPED` (`UPSTREAM_FAILED`), not silently run against stale data.
+3. **Recovery**: confirmed `pipeline_run` for the bad run (`855320119519767`) was left
+   `FAILED` by `mark_failed`, with zero rows written to any table for the entities that never
+   got past the crash - fixed the variable ordering, added an explicit `NO_FILE` status/
+   early-exit, redeployed, and re-ran the same batch. The entities that *had* already
+   succeeded in the failed run (product, supplier, purchase_order_line, shipment_line, via
+   checksum dedup) were not reprocessed; the 4 that failed now correctly report `NO_FILE` and
+   the run reaches `commit_run`.
+4. **Rerun the demonstration**: `databricks bundle run scil_full_pipeline --params
+   batch_path=batch_02_corrections`; compare `entity_run.status` across runs
+   `855320119519767` (bad) and `836938633016241` (fixed).
