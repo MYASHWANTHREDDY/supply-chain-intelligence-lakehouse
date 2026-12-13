@@ -47,8 +47,14 @@ Status values: `existing-verified`, `planned`, `implemented-unverified`, `verifi
 recorded in `docs/resume-evidence.md`: stockout rate, inventory turnover, supplier lead time
 (per supplier), on-time delivery rate, fill rate, reconciliation variance. Status: **verified**.
 
-Dashboard: **planned, not built** - the SQL queries are verified; a Databricks SQL dashboard
-wrapping them was not attempted in this pass.
+Dashboard: **verified** - `sql/analytics/dashboard.lvdash.json` deployed via `databricks
+lakeview create` + `publish` as dashboard `01f1f68c3aac1f27acb6e50cc2039026`. 4 datasets (KPI
+summary, inventory/stockout trend, supplier lead time, sales by category), all SQL tested
+via CLI before deploy; 4 KPI counters, 2 trend lines, a supplier bar chart, a category pie
+chart, and a reconciliation-variance panel. Widget-level visual rendering was not inspected
+in a browser (no browser tool in this session) - the server accepted the definition with no
+field-mismatch warnings, and every underlying query was independently verified to return the
+expected data before being wired into the dashboard.
 
 ## Governance / dbt
 
@@ -68,7 +74,6 @@ reconciliation, and all 6 KPIs - evidenced with real run IDs and query results i
 `docs/decisions.md`): a missing-file-in-a-partial-batch crash, and (from the earlier vertical
 slice) a too-narrow duplicate-file dedup key.
 
-Remaining, explicitly deferred rather than claimed done: a Databricks SQL dashboard,
-dbt-databricks integration, row-level access tests (blocked, not just undone), and active
-`watermark` table usage (the full-Bronze-rescan design makes it currently redundant at this
-data volume).
+Remaining, explicitly deferred rather than claimed done: dbt-databricks integration,
+row-level access tests (blocked, not just undone), and active `watermark` table usage (the
+full-Bronze-rescan design makes it currently redundant at this data volume).

@@ -37,9 +37,12 @@ See `docs/resume-evidence.md` for run IDs and results, `docs/implementation-plan
 full gap analysis (what's verified vs. planned), and `docs/decisions.md` for design
 tradeoffs, including two real bugs found and fixed during testing.
 
-**Not built**: a Databricks SQL dashboard (the underlying KPI queries are verified),
-dbt-databricks integration, and row-level access tests (blocked - single-owner account, no
-second test principal).
+A Databricks AI/BI dashboard (`sql/analytics/dashboard.lvdash.json`) is deployed and
+published, with 4 KPI counters, 2 trend charts, a supplier bar chart, a category pie chart
+and a reconciliation panel, all backed by the same Gold tables.
+
+**Not built**: dbt-databricks integration, and row-level access tests (blocked -
+single-owner account, no second test principal).
 
 ## Setup
 
@@ -101,7 +104,6 @@ docs/                  architecture, data contracts, decisions, runbook, evidenc
 - Silver re-scans the full Bronze table per entity per run rather than reading only new
   rows — a deliberate scale tradeoff for a small fixture, documented in `docs/decisions.md`.
 - No dbt-databricks integration attempted; Gold is plain Spark SQL / PySpark.
-- No Databricks SQL dashboard built; the KPI SQL queries it would wrap are verified.
 - `watermark` audit table exists but is unused — redundant at this row-count scale given the
   full-Bronze-rescan design (see `docs/decisions.md`).
 

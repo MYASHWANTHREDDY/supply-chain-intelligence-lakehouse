@@ -79,6 +79,26 @@ Or the Jobs UI: the run URL is printed by `bundle run`.
 databricks experimental aitools tools query --file <split-statement>.sql --profile free-edition
 ```
 
+## 6b. Deploy the dashboard
+
+```bash
+databricks workspace mkdirs /Workspace/Users/<you>/dashboards --profile free-edition
+
+databricks lakeview create \
+  --display-name "Supply Chain Intelligence Lakehouse" \
+  --warehouse-id "<warehouse-id>" \
+  --dataset-catalog "workspace" --dataset-schema "scil_gold" \
+  --serialized-dashboard "$(cat sql/analytics/dashboard.lvdash.json)" \
+  --json '{"parent_path": "/Workspace/Users/<you>/dashboards"}' \
+  -o json --profile free-edition
+
+databricks lakeview publish <dashboard_id> --warehouse-id "<warehouse-id>" --profile free-edition
+```
+
+To update it later: rebuild `sql/analytics/dashboard.lvdash.json`, then `databricks lakeview
+update <dashboard_id> --dataset-catalog workspace --dataset-schema scil_gold
+--serialized-dashboard "$(cat sql/analytics/dashboard.lvdash.json)"`, then `publish` again.
+
 ## 7. Reprocessing a selected batch
 
 Bronze dedupes by file checksum (`file_id` + `checksum` in `scil_audit.file_manifest`), not

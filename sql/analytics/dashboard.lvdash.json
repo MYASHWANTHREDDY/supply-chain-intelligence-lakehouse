@@ -1,0 +1,339 @@
+{
+  "datasets": [
+    {
+      "name": "ds_kpis",
+      "displayName": "KPI summary",
+      "queryLines": [
+        "WITH stockout AS (\n",
+        "  SELECT COUNT(*) AS eligible_days, COUNT_IF(s.computed_closing_qty <= 0) AS stockout_days\n",
+        "  FROM fact_inventory_snapshot s\n",
+        "  JOIN dim_product p ON s.product_id = p.product_id AND p.current_flag = true\n",
+        "  WHERE p.active = true\n",
+        "),\n",
+        "turnover AS (\n",
+        "  SELECT (SELECT SUM(cogs) FROM fact_sales) AS total_cogs,\n",
+        "         (SELECT AVG(source_opening_value) FROM fact_inventory_snapshot) AS avg_inventory_value\n",
+        "),\n",
+        "ontime AS (\n",
+        "  SELECT COUNT_IF(on_time_flag IS NOT NULL) AS eligible_lines, COUNT_IF(on_time_flag = true) AS on_time_lines\n",
+        "  FROM fact_shipment\n",
+        "),\n",
+        "shipped AS (\n",
+        "  SELECT po_id, po_line_id, SUM(received_qty) AS received_qty_total\n",
+        "  FROM fact_shipment GROUP BY po_id, po_line_id\n",
+        "),\n",
+        "fillrate AS (\n",
+        "  SELECT SUM(po.ordered_qty) AS total_ordered_qty, SUM(shipped.received_qty_total) AS total_received_qty\n",
+        "  FROM fact_purchase_order po\n",
+        "  JOIN shipped ON po.po_id = shipped.po_id AND po.line_id = shipped.po_line_id\n",
+        "  WHERE po.status != 'CANCELLED'\n",
+        "),\n",
+        "reconcile AS (\n",
+        "  SELECT COUNT_IF(source_closing_qty IS NOT NULL) AS checkable_rows,\n",
+        "         COUNT_IF(source_closing_qty IS NOT NULL AND reconciliation_variance_qty != 0) AS violations\n",
+        "  FROM fact_inventory_snapshot\n",
+        ")\n",
+        "SELECT\n",
+        "  try_divide(stockout.stockout_days, stockout.eligible_days) AS stockout_rate,\n",
+        "  try_divide(turnover.total_cogs, turnover.avg_inventory_value) AS inventory_turnover,\n",
+        "  try_divide(ontime.on_time_lines, ontime.eligible_lines) AS on_time_delivery_rate,\n",
+        "  try_divide(fillrate.total_received_qty, fillrate.total_ordered_qty) AS fill_rate,\n",
+        "  reconcile.violations AS reconciliation_violations,\n",
+        "  reconcile.checkable_rows AS reconciliation_checkable_rows\n",
+        "FROM stockout, turnover, ontime, fillrate, reconcile"
+      ]
+    },
+    {
+      "name": "ds_inventory_trend",
+      "displayName": "Daily inventory value and stockouts",
+      "queryLines": [
+        "SELECT date, SUM(computed_closing_value) AS total_inventory_value, COUNT_IF(computed_closing_qty <= 0) AS stockout_count\n",
+        "FROM fact_inventory_snapshot\n",
+        "GROUP BY date ORDER BY date"
+      ]
+    },
+    {
+      "name": "ds_supplier_leadtime",
+      "displayName": "Supplier lead time",
+      "queryLines": [
+        "SELECT po.supplier_id,\n",
+        "       AVG(datediff(sh.receive_date, date_sub(po.promised_date, s.lead_time_days))) AS avg_lead_time_days,\n",
+        "       COUNT(*) AS eligible_lines\n",
+        "FROM fact_purchase_order po\n",
+        "JOIN dim_supplier s ON po.supplier_sk = s.supplier_sk\n",
+        "JOIN fact_shipment sh ON po.po_id = sh.po_id AND po.line_id = sh.po_line_id\n",
+        "WHERE sh.shipped_qty > 0 AND sh.receive_date IS NOT NULL\n",
+        "GROUP BY po.supplier_id ORDER BY avg_lead_time_days DESC"
+      ]
+    },
+    {
+      "name": "ds_category",
+      "displayName": "Sales by category",
+      "queryLines": [
+        "SELECT p.category, SUM(f.net_amount) AS net_amount, SUM(f.sold_qty) AS sold_qty\n",
+        "FROM fact_sales f\n",
+        "JOIN dim_product p ON f.product_id = p.product_id AND p.current_flag = true\n",
+        "WHERE f.status = 'COMPLETED'\n",
+        "GROUP BY p.category ORDER BY net_amount DESC"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "overview",
+      "displayName": "Overview",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "header",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# Supply Chain Intelligence Lakehouse\n",
+                "\n",
+                "KPIs computed from Gold tables built on a real Databricks Free Edition workspace (serverless compute, Unity Catalog, medallion architecture). Reconciliation variance is enforced as a release gate, not just reported here."
+              ]
+            }
+          },
+          "position": {"x": 0, "y": 0, "width": 12, "height": 2}
+        },
+        {
+          "widget": {
+            "name": "kpi-stockout",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_kpis",
+              "fields": [{"name": "stockout_rate", "expression": "`stockout_rate`"}],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 2, "widgetType": "counter",
+              "encodings": {"value": {"fieldName": "stockout_rate", "displayName": "Stockout Rate",
+                "format": {"type": "number-percent", "decimalPlaces": {"type": "max", "places": 1}}}},
+              "frame": {"showTitle": true, "title": "Stockout Rate"}
+            }
+          },
+          "position": {"x": 0, "y": 2, "width": 3, "height": 3}
+        },
+        {
+          "widget": {
+            "name": "kpi-turnover",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_kpis",
+              "fields": [{"name": "inventory_turnover", "expression": "`inventory_turnover`"}],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 2, "widgetType": "counter",
+              "encodings": {"value": {"fieldName": "inventory_turnover", "displayName": "Inventory Turnover",
+                "format": {"type": "number-plain", "decimalPlaces": {"type": "max", "places": 1}}, "suffix": "x"}},
+              "frame": {"showTitle": true, "title": "Inventory Turnover"}
+            }
+          },
+          "position": {"x": 3, "y": 2, "width": 3, "height": 3}
+        },
+        {
+          "widget": {
+            "name": "kpi-ontime",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_kpis",
+              "fields": [{"name": "on_time_delivery_rate", "expression": "`on_time_delivery_rate`"}],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 2, "widgetType": "counter",
+              "encodings": {"value": {"fieldName": "on_time_delivery_rate", "displayName": "On-Time Delivery",
+                "format": {"type": "number-percent", "decimalPlaces": {"type": "max", "places": 1}}}},
+              "frame": {"showTitle": true, "title": "On-Time Delivery"}
+            }
+          },
+          "position": {"x": 6, "y": 2, "width": 3, "height": 3}
+        },
+        {
+          "widget": {
+            "name": "kpi-fillrate",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_kpis",
+              "fields": [{"name": "fill_rate", "expression": "`fill_rate`"}],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 2, "widgetType": "counter",
+              "encodings": {"value": {"fieldName": "fill_rate", "displayName": "Fill Rate",
+                "format": {"type": "number-percent", "decimalPlaces": {"type": "max", "places": 1}}}},
+              "frame": {"showTitle": true, "title": "Fill Rate"}
+            }
+          },
+          "position": {"x": 9, "y": 2, "width": 3, "height": 3}
+        },
+        {
+          "widget": {
+            "name": "section-trends",
+            "multilineTextboxSpec": {"lines": ["### Inventory & Fulfillment Trends"]}
+          },
+          "position": {"x": 0, "y": 5, "width": 12, "height": 1}
+        },
+        {
+          "widget": {
+            "name": "chart-inventory-value",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_inventory_trend",
+              "fields": [
+                {"name": "date", "expression": "`date`"},
+                {"name": "total_inventory_value", "expression": "`total_inventory_value`"}
+              ],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 3, "widgetType": "line",
+              "frame": {"showTitle": true, "title": "Total Inventory Value Over Time"},
+              "encodings": {
+                "x": {"fieldName": "date", "scale": {"type": "temporal"}, "displayName": "Date"},
+                "y": {"fieldName": "total_inventory_value", "scale": {"type": "quantitative"},
+                      "displayName": "Inventory Value ($)",
+                      "format": {"type": "number-currency", "currencyCode": "USD", "abbreviation": "compact", "decimalPlaces": {"type": "max", "places": 1}}}
+              }
+            }
+          },
+          "position": {"x": 0, "y": 6, "width": 6, "height": 5}
+        },
+        {
+          "widget": {
+            "name": "chart-stockout-trend",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_inventory_trend",
+              "fields": [
+                {"name": "date", "expression": "`date`"},
+                {"name": "stockout_count", "expression": "`stockout_count`"}
+              ],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 3, "widgetType": "line",
+              "frame": {"showTitle": true, "title": "Active Product/Location Stockouts Over Time"},
+              "encodings": {
+                "x": {"fieldName": "date", "scale": {"type": "temporal"}, "displayName": "Date"},
+                "y": {"fieldName": "stockout_count", "scale": {"type": "quantitative"}, "displayName": "Stockout Count"}
+              }
+            }
+          },
+          "position": {"x": 6, "y": 6, "width": 6, "height": 5}
+        },
+        {
+          "widget": {
+            "name": "section-breakdown",
+            "multilineTextboxSpec": {"lines": ["### Supplier & Category Breakdown"]}
+          },
+          "position": {"x": 0, "y": 11, "width": 12, "height": 1}
+        },
+        {
+          "widget": {
+            "name": "chart-supplier-leadtime",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_supplier_leadtime",
+              "fields": [
+                {"name": "supplier_id", "expression": "`supplier_id`"},
+                {"name": "avg_lead_time_days", "expression": "`avg_lead_time_days`"}
+              ],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 3, "widgetType": "bar",
+              "frame": {"showTitle": true, "title": "Average Supplier Lead Time (days)"},
+              "encodings": {
+                "x": {"fieldName": "supplier_id", "scale": {"type": "categorical"}, "displayName": "Supplier"},
+                "y": {"fieldName": "avg_lead_time_days", "scale": {"type": "quantitative"}, "displayName": "Avg Lead Time (days)"}
+              }
+            }
+          },
+          "position": {"x": 0, "y": 12, "width": 6, "height": 5}
+        },
+        {
+          "widget": {
+            "name": "chart-category-pie",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_category",
+              "fields": [
+                {"name": "category", "expression": "`category`"},
+                {"name": "net_amount", "expression": "`net_amount`"}
+              ],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 3, "widgetType": "pie",
+              "frame": {"showTitle": true, "title": "Completed Sales Net Amount by Category"},
+              "encodings": {
+                "angle": {"fieldName": "net_amount", "scale": {"type": "quantitative"}, "displayName": "Net Amount"},
+                "color": {"fieldName": "category", "displayName": "Category", "scale": {"type": "categorical"}},
+                "label": {"show": true}
+              }
+            }
+          },
+          "position": {"x": 6, "y": 12, "width": 6, "height": 5}
+        },
+        {
+          "widget": {
+            "name": "section-reconciliation",
+            "multilineTextboxSpec": {"lines": ["### Inventory Reconciliation"]}
+          },
+          "position": {"x": 0, "y": 17, "width": 12, "height": 1}
+        },
+        {
+          "widget": {
+            "name": "kpi-reconciliation-violations",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_kpis",
+              "fields": [{"name": "reconciliation_violations", "expression": "`reconciliation_violations`"}],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 2, "widgetType": "counter",
+              "encodings": {"value": {"fieldName": "reconciliation_violations", "displayName": "Variance Violations"}},
+              "frame": {"showTitle": true, "title": "Reconciliation Variance Violations"}
+            }
+          },
+          "position": {"x": 0, "y": 18, "width": 4, "height": 3}
+        },
+        {
+          "widget": {
+            "name": "kpi-reconciliation-checkable",
+            "queries": [{"name": "main_query", "query": {
+              "datasetName": "ds_kpis",
+              "fields": [{"name": "reconciliation_checkable_rows", "expression": "`reconciliation_checkable_rows`"}],
+              "disaggregated": true
+            }}],
+            "spec": {
+              "version": 2, "widgetType": "counter",
+              "encodings": {"value": {"fieldName": "reconciliation_checkable_rows", "displayName": "Rows Checked",
+                "format": {"type": "number", "abbreviation": "compact", "decimalPlaces": {"type": "max", "places": 1}}}},
+              "frame": {"showTitle": true, "title": "Product/Location/Day Rows Checked"}
+            }
+          },
+          "position": {"x": 4, "y": 18, "width": 4, "height": 3}
+        },
+        {
+          "widget": {
+            "name": "reconciliation-note",
+            "multilineTextboxSpec": {
+              "lines": [
+                "**Reconciliation variance** = computed closing quantity (independently re-aggregated from `FactInventoryMovement`) minus source closing quantity (the generator's independent ground-truth snapshot). A nonzero value fails `notebooks/quality/reconcile_inventory.py`, blocking `commit_run` - this page reports the same check the pipeline already enforces."
+              ]
+            }
+          },
+          "position": {"x": 8, "y": 18, "width": 4, "height": 3}
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "canvasBackgroundColor": {"light": "#FCFCFC", "dark": "#1F272D"},
+      "widgetBackgroundColor": {"light": "#FFFFFF", "dark": "#11171C"},
+      "widgetBorderColor": {"light": "#FFFFFF", "dark": "#11171C"},
+      "fontColor": {"light": "#11171C", "dark": "#E8ECF0"},
+      "selectionColor": {"light": "#2272B4", "dark": "#8ACAFF"},
+      "visualizationColors": ["#094074", "#3C6997", "#5ADBFF", "#FFDD4A", "#FE9000", "#9B5DE5", "#F15BB5", "#00BBF9"],
+      "widgetHeaderAlignment": "LEFT"
+    }
+  }
+}
