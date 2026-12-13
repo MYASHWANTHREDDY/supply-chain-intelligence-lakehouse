@@ -32,6 +32,33 @@ Workspace: Databricks Free Edition, profile `free-edition`, host
 | dbt-databricks integration | — | — | — | — | — | planned |
 | Row-level access tests with separate principals | — | — | — | — | — | blocked (single-owner Free Edition account; no second test principal available) |
 
+## Audit/hardening pass (branch `audit/critical-fixes-and-hardening`)
+
+An external audit prompt (senior DE/Databricks persona, 22 phases) was run against this repo.
+Every "Phase 1 critical" claim was independently verified against the actual code before being
+accepted (see `docs/decisions.md`). Scope for this pass: all 4 Phase-1 fixes plus 2 Phase-2/5
+items (parameterized SQL, Bronze hardening); everything else is tracked, not implemented, in
+`docs/audit-backlog.md`.
+
+| Claim | Implementation | Verification command | Run ID | Result | Date | Status |
+|---|---|---|---|---|---|---|
+| Atomic SCD2 write (single MERGE, no zero-current-version window) | `notebooks/gold/dim_scd2.py` | `databricks bundle run scil_full_pipeline --params batch_path=batch_05_scd2_verify` (hand-crafted 1-row supplier correction, SUP-002 lead_time_days 10->15) | 443813715134193 | `dim_supplier` shows exactly one current version per key before and after; SUP-002 v1 (`current_flag=false`, `effective_to=2026-11-01`) and v2 (`current_flag=true`, `effective_from=2026-11-01`, `lead_time_days=15`) both present, contiguous interval, correct surrogate keys `SUP-002-v1`/`SUP-002-v2`; `dim_supplier_scd2` entity_run `rows_written=1` | 2026-12-13 | verified |
+| Completed `reconcile_scd2.py` (zero-current-version, duplicate-SK, null-field, sentinel-end checks) | `notebooks/quality/reconcile_scd2.py` | same run | 443813715134193 | `reconcile_dim_supplier`/`reconcile_dim_product` both passed (required for `publish_gold`/`commit_run` to run at all; `pipeline_run.status='SUCCESS'`) | 2026-12-13 | verified |
+| Corrected inventory turnover grain (daily portfolio total, not per-row average) | `sql/analytics/kpis.sql`, `sql/analytics/dashboard.lvdash.json` (`ds_kpis`) | corrected query run directly via `tools query` against live Gold | n/a (ad-hoc query) | `total_cogs=1,154,553.09`, `avg_inventory_value=6,758,725.71` (daily-total average, not per-row), `inventory_turnover=0.171` - vs. the old (wrong) grain's `80.29`; reconciliation unaffected: still `0/20,680` violations | 2026-12-13 | verified (query logic only - the live Lakeview dashboard artifact itself was not redeployed from this branch; see note below) |
+| Safe Gold publication (staging schema + atomic per-table publish) - positive path | `notebooks/gold/stage_gold_snapshot.py`, `publish_gold.py`, every Gold/quality notebook's `gold_schema` param, `resources/full_pipeline_job.yml` | `databricks bundle run scil_full_pipeline --params batch_path=batch_01_initial` (pure replay) then `...batch_path=batch_05_scd2_verify` (real change) | 500988849171505, 443813715134193 | both `TERMINATED SUCCESS`; `publish_gold` entity_run shows `rows_written=9` (all 9 tables swapped) both times; all non-supplier row counts identical across both runs and to the pre-existing historical baseline (product 60, location 8, PO 220, shipment 252, sales 3000, movement 3876, snapshot 21150) | 2026-12-13 | verified |
+| Safe Gold publication - negative path (a run that fails before `publish_gold` leaves `scil_gold` untouched) | same | `databricks bundle run scil_full_pipeline --params batch_path=batch_01_initial,gold_schema=scil_gold_staging_bogus` (deliberate, safe failure - no real data corrupted) | 878330392630745 | `TERMINATED SUCCESS_WITH_FAILURES`; `gold_dim_supplier`/`gold_dim_product`/`gold_dim_location`/`gold_dim_date` `FAILED` (table-not-found on the bogus schema); every downstream task incl. `publish_gold` and `commit_run` `SKIPPED`/`UPSTREAM_FAILED`; `mark_failed` `SUCCESS`, `pipeline_run.status='FAILED'`, `error_code='UPSTREAM_TASK_FAILED'`; `scil_gold` row counts identical before/after (12/60/8/153/3000/220/252/3876/21150) and SUP-002 still shows the prior run's correction, not reverted or corrupted | 2026-12-13 | verified |
+| Parameterized SQL (no f-string interpolation of `run_id`/`entity`/`batch_path` in audit writes) | every notebook in `notebooks/` | exercised by every run above (all audit-table inserts/updates use `spark.sql(..., args={...})`) | 500988849171505, 443813715134193, 878330392630745 | all audit rows written correctly across 3 real runs, no SQL errors | 2026-12-13 | verified |
+| Bronze hardening (UTF-8 BOM, empty-file, duplicate-header) | `notebooks/bronze/ingest_bronze.py` | code review + exercised indirectly (existing, non-BOM, non-empty, non-duplicate-header fixtures still ingest correctly across all 3 runs above) | 500988849171505 | Bronze `SKIPPED_DUPLICATE` on every entity for the unchanged `batch_01_initial` replay, exactly as before - confirms the rewritten checksum/header logic didn't regress the existing path | 2026-12-13 | verified (existing-path regression only - no BOM/empty/duplicate-header fixture was constructed to positively exercise the new branches; would need a dedicated malformed-file test, not done in this pass) |
+| dbt-databricks integration, genuine incremental processing, local test harness, CI, performance pass | — | — | — | — | — | planned (see `docs/audit-backlog.md`) |
+| Immutable `order_date` for `fact_purchase_order` historical dimension join | — | — | — | — | — | planned (see `docs/audit-backlog.md`) |
+
+Note on the dashboard: the corrected turnover query was verified by running it directly
+against live Gold tables (same result the dashboard would show), but the deployed Lakeview
+dashboard artifact (`dashboard_id=01f1f68c3aac1f27acb6e50cc2039026`) was **not** redeployed
+from this branch - it's a live, previously-shared resource, and redeploying it from an
+unmerged feature branch was deliberately avoided. Redeploy with `databricks lakeview update`
+(see `docs/runbook.md`) once this branch is merged.
+
 ## Owner walkthrough (traced example)
 
 1. **Source record**: `data/generated/batch_02_corrections/supplier.csv` contains two rows

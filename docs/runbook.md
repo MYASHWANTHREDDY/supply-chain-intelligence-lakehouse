@@ -24,6 +24,7 @@ each with an `expected.json`, plus a top-level `manifest.json` of file checksums
 databricks schemas create scil_bronze workspace --profile free-edition
 databricks schemas create scil_silver workspace --profile free-edition
 databricks schemas create scil_gold workspace --profile free-edition
+databricks schemas create scil_gold_staging workspace --profile free-edition
 databricks schemas create scil_audit workspace --profile free-edition
 databricks volumes create workspace scil_bronze raw_batches MANAGED --profile free-edition
 

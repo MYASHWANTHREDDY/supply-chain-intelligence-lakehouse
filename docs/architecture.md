@@ -15,19 +15,55 @@ Silver notebook (notebooks/silver/merge_silver.py)
   - validate; invalid rows -> workspace.scil_silver.<entity>_quarantine
   - MERGE into workspace.scil_silver.<entity> (newer-updated_at-wins)
       v
-Gold notebook (notebooks/gold/<table>.py)
+stage_gold_snapshot: scil_gold_staging.<table> <- CREATE OR REPLACE ... AS SELECT * FROM
+                     scil_gold.<table>, for all 9 tables (seeds staging from last publish)
+      v
+Gold notebook (notebooks/gold/<table>.py), targeting scil_gold_staging via `gold_schema`
   - dimensions: SCD2 for supplier/product (effective_from/to, current_flag vs. Silver's
-    current snapshot); plain upsert for location (no history); generated for date
+    current snapshot, single atomic MERGE - see "Gold publication" below); plain upsert for
+    location (no history); generated for date
   - facts/snapshots: as-of joins to dimension history (not current-dimension join)
       v
-Quality gate (notebooks/quality/reconcile_*.py)
+Quality gate (notebooks/quality/reconcile_*.py), validating scil_gold_staging
   - asserts invariants (exactly one current version per key, contiguous non-overlapping
-    intervals, inventory reconciliation identity); failure blocks commit_run
+    intervals, inventory reconciliation identity); failure blocks publish_gold/commit_run
       v
-commit_run: only runs if every upstream task succeeded -> pipeline_run = SUCCESS
+publish_gold: scil_gold.<table> <- CREATE OR REPLACE ... AS SELECT * FROM
+              scil_gold_staging.<table>, for all 9 tables, only if every Gold/quality task
+              succeeded (see "Gold publication" below)
       v
-Databricks SQL warehouse: ad-hoc queries, KPIs (sql/analytics/kpis.sql)
+commit_run: only runs if publish_gold succeeded -> pipeline_run = SUCCESS
+      v
+Databricks SQL warehouse: ad-hoc queries, KPIs (sql/analytics/kpis.sql), dashboard - all read
+scil_gold directly, so they only ever see the last successfully published state
 ```
+
+## Gold publication: staging schema, atomic per-table publish
+
+Every Gold notebook used to `MERGE` straight into the live `scil_gold.*` tables mid-run, with
+nothing stopping a consumer from reading a partially-updated or not-yet-validated table. A
+parallel `scil_gold_staging` schema (same 9 tables) now sits between Gold-compute and
+`scil_gold`:
+
+1. `stage_gold_snapshot` (right after `init_run`) seeds `scil_gold_staging` from the current
+   `scil_gold` via `CREATE OR REPLACE TABLE ... AS SELECT`.
+2. Every Gold/quality notebook takes a `gold_schema` parameter (`scil_gold_staging` in the
+   job's default; `scil_gold` if run ad hoc/locally) and reads and writes exclusively within
+   that schema for the rest of the run - including the as-of dimension reads every fact
+   notebook does against `dim_product`/`dim_supplier`.
+3. `publish_gold` runs only once every Gold/quality task has succeeded (the same dependency
+   set `commit_run` used to have directly), and swaps each of the 9 tables from staging into
+   `scil_gold`, one `CREATE OR REPLACE TABLE ... AS SELECT` per table, in dependency order.
+4. `commit_run` now depends only on `publish_gold`.
+
+**This is atomic per table, not across all 9 tables as one transaction** - Unity Catalog/Delta
+has no multi-table transaction primitive. If `publish_gold` fails partway through, `scil_gold`
+is left in a mixed state until retried. The guarantee that matters in practice: a run that
+fails *anywhere before* `publish_gold` starts - Bronze, Silver, Gold-compute, or either
+quality gate, which is every failure mode this pipeline has actually hit - leaves `scil_gold`
+completely untouched. `resources/vertical_slice_job.yml` (supplier-only fast regression check)
+deliberately keeps writing directly to `scil_gold` - it isn't the table consumers read from,
+and staging/publishing all 9 tables for a 1-entity job would be pure overhead.
 
 Orchestration: one Lakeflow Job (`resources/full_pipeline_job.yml`, deployed via DABs) - a
 ~29-task DAG over serverless compute, `{{job.run_id}}` threaded through every audit row as
