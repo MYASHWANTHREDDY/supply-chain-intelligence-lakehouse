@@ -107,7 +107,31 @@ by batch path or run id — re-running the job with the same `batch_path` is alw
 force a true re-ingest of an already-processed file (e.g. after fixing a bad upload), delete
 its row from `scil_audit.file_manifest` first; Bronze will then treat the next run as new.
 
-## 8. Stopping a run / cleanup
+## 8. Running the `dim_scd2` / publish regression suite (isolated schema)
+
+`resources/scd2_regression_test_job.yml` deploys `scil_scd2_regression_test`, which runs
+`dim_scd2.py`, `reconcile_scd2.py`, `reconcile_inventory.py`, and `publish_gold.py` against a
+throwaway schema pair (never `scil_silver`/`scil_gold`/`scil_gold_staging`). Create the pair
+first (shapes must match `sql/ddl/*.sql`'s Silver/Gold/fact column lists):
+
+```bash
+databricks experimental aitools tools query "CREATE SCHEMA IF NOT EXISTS workspace.scil_test_scd2" --profile free-edition
+databricks experimental aitools tools query "CREATE SCHEMA IF NOT EXISTS workspace.scil_test_scd2_staging" --profile free-edition
+# ... CREATE TABLE workspace.scil_test_scd2.supplier / dim_supplier / fact_inventory_snapshot,
+# and workspace.scil_test_scd2_staging.<each of the 9 Gold table names>, matching sql/ddl/*.sql.
+```
+
+Then run a scenario:
+
+```bash
+databricks bundle run scil_scd2_regression_test -t dev --profile free-edition \
+  --params entity=supplier,run_id=<scenario-name>
+```
+
+To test a mid-publish failure, add `fail_after_n_tables=<n>`. Drop both schemas
+(`DROP SCHEMA ... CASCADE`) when done - they are throwaway, never meant to persist.
+
+## 9. Stopping a run / cleanup
 
 ```bash
 databricks jobs cancel-run <run-id> --profile free-edition          # stop an in-flight run
