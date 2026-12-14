@@ -29,6 +29,12 @@ gap (a KPI formula reconstructing `order_date` from `promised_date`) - that one 
 (mathematically exact for this generator, already documented), but the fact-join case is a
 genuine, open correctness gap.
 
+Round 3 re-examined this item (it was explicitly in scope, with an explicit opt-out: "if
+feasible without destabilizing the existing project... otherwise, retain the accurately
+documented limitation") and declined to implement it - the data-contract change above is larger
+than anything else in that round, and round 3's own closing instruction was to finalize the
+project rather than start another architectural revision. Decision: keep this backlogged.
+
 ## Genuine incremental Silver processing
 
 Silver still does a full Bronze rescan per entity per run (a deliberate, documented tradeoff
@@ -110,13 +116,18 @@ current fixture sizes.
 
 ## Lakeflow Job retry/concurrency hardening
 
-`max_concurrent_runs: 1` was added to both `resources/full_pipeline_job.yml` and
-`resources/vertical_slice_job.yml` in round 2, closing the concrete, confirmed risk of two
-overlapping runs trampling the shared `scil_gold_staging` schema (or, for the vertical slice,
-racing MERGEs directly against live `scil_gold`) - verified via `databricks bundle
-validate`/`deploy` and a normal full-pipeline run succeeding unaffected. Explicit per-task retry
-counts and custom timeout values are still unset (default behavior). Worth reviewing once
-there's an actual retry-exhaustion or timeout scenario this project needs to demonstrate beyond
-the ones already evidenced (missing-file crash, duplicate-run replay, the mid-publish-failure
-test in `docs/decisions.md`) - adding that configuration without a concrete failure mode to
-test it against would be unverified configuration, not a verified improvement.
+`max_concurrent_runs: 1` was added to `resources/full_pipeline_job.yml` in round 2, preventing
+two overlapping runs of that job from trampling the shared `scil_gold_staging` schema. Round 2
+also added it to the now-retired `resources/vertical_slice_job.yml`, but that guard only
+serialized repeat runs of *that* job - it did nothing to stop `scil_vertical_slice` and
+`scil_full_pipeline` running concurrently and racing writes against the live Bronze/Silver/Gold
+tables they both touched. Round 3 closed that gap at the root by retiring
+`scil_vertical_slice` entirely (see `docs/decisions.md`'s "Retired: `scil_vertical_slice`"
+entry) rather than adding cross-job locking - `scil_full_pipeline` and the isolated-schema
+`scil_scd2_regression_test` job cover its purposes without sharing any live table between two
+jobs that could run at once. Explicit per-task retry counts and custom timeout values are still
+unset (default behavior). Worth reviewing once there's an actual retry-exhaustion or timeout
+scenario this project needs to demonstrate beyond the ones already evidenced (missing-file
+crash, duplicate-run replay, the mid-publish-failure test in `docs/decisions.md`) - adding that
+configuration without a concrete failure mode to test it against would be unverified
+configuration, not a verified improvement.

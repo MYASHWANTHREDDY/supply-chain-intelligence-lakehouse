@@ -64,19 +64,34 @@ quality gate, which is every failure mode this pipeline has actually hit - leave
 completely untouched. This per-table/mixed-state/clean-retry behavior was verified, not just
 asserted: a test run against an isolated schema with `publish_gold.py`'s `fail_after_n_tables`
 test hook stopped after exactly 3 of 9 tables, and a clean rerun then published all 9 - see
-`docs/decisions.md`'s "mid-failure/recovery test" entry. `resources/vertical_slice_job.yml`
-(supplier-only fast regression check) deliberately keeps writing directly to `scil_gold` - it
-isn't the table consumers read from, and staging/publishing all 9 tables for a 1-entity job
-would be pure overhead.
+`docs/decisions.md`'s "mid-failure/recovery test" entry.
 
-**Concurrency and schema-override protection**: `max_concurrent_runs: 1` on both job
-definitions prevents two overlapping runs from trampling the shared `scil_gold_staging` schema
-(or, for the vertical slice, racing MERGEs directly against live `scil_gold`) - a platform-level
-guard, not custom locking code. Every notebook that takes a `gold_schema` (and, for
-`dim_scd2.py`, `silver_schema`) parameter validates it against a static allow-list before
+**Concurrency and schema-override protection**: `max_concurrent_runs: 1` on `full_pipeline_job`
+prevents two overlapping runs of *that job* from trampling the shared `scil_gold_staging`
+schema - a platform-level guard, not custom locking code. This alone does not stop a
+*different* job from racing the same tables; round 3 closed that gap by retiring
+`resources/vertical_slice_job.yml` (see "Retired: `scil_vertical_slice`" below) rather than
+maintaining two jobs that could run concurrently against the same live Bronze/Silver/Gold
+tables. Every notebook that takes a `gold_schema` (and, for `dim_scd2.py`/`merge_silver.py`,
+`silver_schema`/`bronze_schema`) parameter validates it against a static allow-list before
 touching any table, so a mistyped or overridden value fails immediately with a clear error
-instead of deep in the DAG, and a normal run can never be accidentally redirected to write
-Gold-compute output directly over published `scil_gold`.
+instead of deep in the DAG. `full_pipeline_job.yml` additionally hardcodes `gold_schema:
+scil_gold_staging` as a literal in every Gold/quality task (no job-level parameter exists for
+it anymore) - there is no `--params` lever left in production that can redirect Gold-compute
+output to write directly over published `scil_gold`; only the isolated-schema regression test
+job (which never touches real schemas) retains an overridable schema parameter.
+
+**Retired: `scil_vertical_slice`**. The supplier-only fast-regression job that used to write
+directly to live `scil_bronze`/`scil_silver`/`scil_gold` was removed in round 3 - it shared
+those exact physical tables with `scil_full_pipeline`, and nothing prevented the two jobs from
+running concurrently and racing writes against them. `scil_full_pipeline` already covers the
+same Bronze->Silver->Gold path more safely (via staging, not direct-to-Gold) for all 8 entities,
+and `scil_scd2_regression_test` already covers isolated Gold/Silver-logic testing without
+touching live data - isolating the vertical slice into its own schema set would have meant
+adding new schema-parameterization to two notebooks (`ingest_bronze.py`, `merge_silver.py`)
+that had none, for a job whose remaining purpose was already a strict subset of the other two.
+Its historical verification runs remain recorded in `docs/resume-evidence.md` as what was true
+when they ran; the job itself no longer exists.
 
 **Unity Catalog lineage note**: because `stage_gold_snapshot` reads Gold and writes staging at
 the *start* of a run, and `publish_gold` reads staging and writes Gold at the *end* of the same
@@ -101,8 +116,7 @@ dependency, default `run_if: ALL_SUCCESS`) is the single point that flips `pipel
 `SUCCESS`; `mark_failed` (`run_if: AT_LEAST_ONE_FAILED`, depends on everything) flips it to
 `FAILED` on any failure, leaving whatever was already published in place untouched (no
 cross-table atomicity is assumed or needed, since nothing is considered "final" until
-`commit_run` runs). A smaller `resources/vertical_slice_job.yml` (supplier only) is kept as a
-fast single-entity regression check.
+`commit_run` runs).
 
 A batch directory does not have to contain every entity's file - Bronze treats a missing
 file for an entity as `NO_FILE` (nothing to do this run), not a failure, since a corrections
@@ -125,9 +139,16 @@ No classic clusters, no instance types or autoscale configuration anywhere in th
 
 - **Bronze**: append-only; a duplicate file (same checksum) is detected before the append
   and skipped.
-- **Silver**: MERGE keyed on business key with a strict "source version greater than
-  target version" update condition. Rerunning with the same Bronze content is a no-op
-  (the computed "latest row per key" set doesn't change).
+- **Silver**: MERGE keyed on business key, updating when the source version is strictly
+  newer, or when it's equal but the content differs (a genuinely conflicting equal-timestamp
+  correction - round 3; previously a strict `>` silently rejected this case even though the
+  dedup window had already picked it as the key's canonical winner). Rerunning with the same
+  Bronze content is a no-op either way (the computed "latest row per key" set doesn't change).
+  The dedup window's tie-break for equal-`updated_at` rows is Bronze's `_record_hash` (a pure
+  function of row content), not `_ingested_at` (wall-clock insert time) - so the winner is the
+  same regardless of what order a retry re-ingests rows in. Quarantine writes are a `MERGE`
+  matched on every content column via null-safe equality, not a plain append, so replaying the
+  same unresolved bad row doesn't duplicate it.
 - **Gold (SCD2)**: a new version is created only when the attribute hash of the latest
   Silver row differs from the current Gold version's hash. Rerunning with unchanged Silver
   input writes zero rows.

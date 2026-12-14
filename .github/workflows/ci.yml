@@ -20,8 +20,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Unit tests (generator + Bronze validation + KPI fixtures - no cloud credentials)
-        run: python -m unittest tests.unit.test_generator tests.unit.test_bronze_validation tests.unit.test_kpi_fixtures -v
+      - name: Unit tests (generator + Bronze validation + KPI fixtures + Silver dedup - no cloud credentials)
+        run: python -m unittest tests.unit.test_generator tests.unit.test_bronze_validation tests.unit.test_kpi_fixtures tests.unit.test_silver_dedup -v
 
       - name: Install YAML validator
         run: pip install pyyaml

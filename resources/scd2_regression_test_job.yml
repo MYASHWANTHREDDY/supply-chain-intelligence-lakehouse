@@ -50,3 +50,11 @@ resources:
               publish_target_schema: scil_test_scd2
               publish_source_schema: scil_test_scd2_staging
               fail_after_n_tables: "{{job.parameters.fail_after_n_tables}}"
+        - task_key: silver_dedup_test
+          notebook_task:
+            notebook_path: ../notebooks/silver/merge_silver.py
+            base_parameters:
+              entity: "{{job.parameters.entity}}"
+              run_id: "{{job.parameters.run_id}}"
+              bronze_schema: scil_test_merge_bronze
+              silver_schema: scil_test_merge_silver

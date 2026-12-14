@@ -137,8 +137,8 @@ databricks bundle run scil_full_pipeline -t dev --profile free-edition --params 
 ```
 
 Full command sequence, including upload and the follow-up scenario batches, in
-`docs/runbook.md`. `scil_vertical_slice` (supplier only) is a faster single-entity
-regression job kept alongside the full pipeline.
+`docs/runbook.md`. A separate `scil_scd2_regression_test` job exists for isolated-schema
+regression testing (never touches live data) - see `docs/runbook.md`.
 
 ## Tests
 
