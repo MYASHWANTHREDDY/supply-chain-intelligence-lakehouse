@@ -28,6 +28,10 @@ gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 SENTINEL_END = "9999-12-31T00:00:00Z"
 
+ALLOWED_GOLD_SCHEMAS = {"scil_gold", "scil_gold_staging", "scil_test_scd2"}
+if gold_schema not in ALLOWED_GOLD_SCHEMAS:
+    raise ValueError(f"Unsupported gold_schema '{gold_schema}', must be one of {ALLOWED_GOLD_SCHEMAS}")
+
 DIM_KEY = {"supplier": "supplier_id", "product": "product_id"}
 if entity not in DIM_KEY:
     raise ValueError(f"No SCD2 reconciliation config registered for entity '{entity}'")

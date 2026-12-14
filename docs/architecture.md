@@ -61,9 +61,22 @@ has no multi-table transaction primitive. If `publish_gold` fails partway throug
 is left in a mixed state until retried. The guarantee that matters in practice: a run that
 fails *anywhere before* `publish_gold` starts - Bronze, Silver, Gold-compute, or either
 quality gate, which is every failure mode this pipeline has actually hit - leaves `scil_gold`
-completely untouched. `resources/vertical_slice_job.yml` (supplier-only fast regression check)
-deliberately keeps writing directly to `scil_gold` - it isn't the table consumers read from,
-and staging/publishing all 9 tables for a 1-entity job would be pure overhead.
+completely untouched. This per-table/mixed-state/clean-retry behavior was verified, not just
+asserted: a test run against an isolated schema with `publish_gold.py`'s `fail_after_n_tables`
+test hook stopped after exactly 3 of 9 tables, and a clean rerun then published all 9 - see
+`docs/decisions.md`'s "mid-failure/recovery test" entry. `resources/vertical_slice_job.yml`
+(supplier-only fast regression check) deliberately keeps writing directly to `scil_gold` - it
+isn't the table consumers read from, and staging/publishing all 9 tables for a 1-entity job
+would be pure overhead.
+
+**Concurrency and schema-override protection**: `max_concurrent_runs: 1` on both job
+definitions prevents two overlapping runs from trampling the shared `scil_gold_staging` schema
+(or, for the vertical slice, racing MERGEs directly against live `scil_gold`) - a platform-level
+guard, not custom locking code. Every notebook that takes a `gold_schema` (and, for
+`dim_scd2.py`, `silver_schema`) parameter validates it against a static allow-list before
+touching any table, so a mistyped or overridden value fails immediately with a clear error
+instead of deep in the DAG, and a normal run can never be accidentally redirected to write
+Gold-compute output directly over published `scil_gold`.
 
 **Unity Catalog lineage note**: because `stage_gold_snapshot` reads Gold and writes staging at
 the *start* of a run, and `publish_gold` reads staging and writes Gold at the *end* of the same

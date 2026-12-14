@@ -1,0 +1,50 @@
+name: CI
+
+# Local/config validation only - there is no Databricks workspace credential in this repo's CI,
+# so this cannot and does not verify Spark/Delta MERGE behavior, Lakeflow Job orchestration, or
+# anything that actually runs on the lakehouse. Those are verified by the real runs recorded in
+# docs/resume-evidence.md. This workflow catches what it can before that: generator/local test
+# regressions, a broken job YAML, a broken dashboard JSON, or a notebook with a syntax error.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Unit tests (generator + Bronze validation + KPI fixtures - no cloud credentials)
+        run: python -m unittest tests.unit.test_generator tests.unit.test_bronze_validation tests.unit.test_kpi_fixtures -v
+
+      - name: Install YAML validator
+        run: pip install pyyaml
+
+      - name: Validate Lakeflow Job YAML parses
+        run: |
+          python -c "
+          import glob, yaml
+          for path in glob.glob('resources/*.yml'):
+              with open(path) as f:
+                  yaml.safe_load(f)
+              print(f'OK: {path}')
+          "
+
+      - name: Validate dashboard and config JSON parses
+        run: |
+          python -c "
+          import json
+          for path in ['sql/analytics/dashboard.lvdash.json', 'config/entities.json']:
+              with open(path) as f:
+                  json.load(f)
+              print(f'OK: {path}')
+          "
+
+      - name: Syntax-check every notebook (py_compile, not a Spark execution)
+        run: python -m py_compile notebooks/*/*.py

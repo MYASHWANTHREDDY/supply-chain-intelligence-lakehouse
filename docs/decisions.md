@@ -179,3 +179,87 @@ an explicit `EMPTY_FILE` status (quarantined, clear error) for a 0-byte file, wh
 crashed on `.splitlines()[0]` with an unhandled `IndexError`; and an explicit duplicate-header-
 column check (naming the duplicate) before the existing missing/undeclared-column checks,
 which assume unique column names and would otherwise behave ambiguously on a repeated header.
+
+## Round 2: `dim_scd2.py` new-key regression (critical, confirmed and fixed)
+The round-1 rewrite to a single staged Delta MERGE (previous entry) introduced a real bug: the
+`changed` DataFrame matched both existing-changed keys *and* brand-new keys (a new key has no
+`current_gold` row, so its `gold_attribute_hash` is null, which the `IS NULL OR hash differs`
+filter treats as "changed"). `close_rows` was built unconditionally from all of `changed`,
+including new keys - so a new key produced *two* rows headed into the MERGE: a correct insert
+row, and a close row with every attribute/version/flag column `NULL` (nothing to close). The
+close row has no matching target row (`current_flag = true`) for a key that never existed, so
+it fell through to `whenNotMatchedInsert`, which was unconditional, and got inserted as garbage
+alongside the correct row. On a fresh/empty-target load every key is "new," so this broke
+*every* initial load, not just edge cases - only the round-1 verification runs (replaying
+already-populated dimensions) happened never to exercise it.
+
+Fixed by adding an `_is_new` column (`gold_attribute_hash.isNull()`) and building `close_rows`
+only from `changed.filter(~F.col("_is_new"))` - a close row is now only ever generated for a
+key that already has a current row to close. Added `condition="s.current_flag = true"` to
+`whenNotMatchedInsert` as defense-in-depth, so even a close row that somehow still fails to
+match is dropped rather than inserted. Verified with a dedicated isolated-schema regression
+suite (see `docs/resume-evidence.md`) covering fresh initial load, new key against a populated
+target, existing-key change, mixed new+changed, and unchanged replay - not just replays against
+already-populated Gold tables, which is exactly how this bug went unnoticed the first time.
+
+## Round 2: `gold_schema`/`silver_schema` allow-lists on every parameterized Gold/quality notebook
+Every notebook that accepts a `gold_schema` (and, for `dim_scd2.py`, `silver_schema`) widget
+now validates it against a static, code-owned set before touching any table, instead of letting
+a typo'd or overridden value fail deep in the DAG with an opaque `TABLE_OR_VIEW_NOT_FOUND`. This
+caught a real bug during this same round: `publish_gold.py`'s new `gold_schema`/`staging_schema`
+widgets (added for isolated-schema testing) collided in name with the project's existing
+job-level `gold_schema` parameter (`resources/full_pipeline_job.yml`, meaning "where Gold-
+compute writes," almost always `scil_gold_staging`) - Databricks auto-fills a same-named widget
+from a job-level parameter on any task that doesn't explicitly override it in `base_parameters`,
+so `publish_gold` silently inherited `scil_gold_staging` as its own *publish target* too. The
+allow-list rejected `'scil_gold_staging'` immediately with a clear `ValueError` on the very next
+full-pipeline run, instead of silently leaving `scil_gold` never updated while every task still
+reported success. Fixed by renaming `publish_gold.py`'s parameters to `publish_target_schema`/
+`publish_source_schema` - names that don't collide with any existing job-level parameter - and
+re-verified with a full `batch_01_initial` repair-run to `SUCCESS`.
+
+## Round 2: isolated-schema regression testing instead of a local Spark harness
+No local PySpark+Delta harness exists (see `docs/audit-backlog.md`), and the round-2 prompt
+explicitly asked not to rely only on tests against already-populated Gold tables. Rather than
+build a local harness in this pass, a throwaway `scil_test_scd2` (+`scil_test_scd2_staging`)
+schema pair was created on the real workspace and a dedicated bundle-managed job
+(`resources/scd2_regression_test_job.yml`) added to exercise `dim_scd2.py`, `reconcile_scd2.py`,
+`reconcile_inventory.py`, and `publish_gold.py` against it with hand-written fixtures, then
+dropped when done. Using `databricks jobs submit` (ad-hoc, non-persisted) for this was tried
+first and rejected: it hit a Spark-Connect-only restriction
+(`[NOT_SUPPORTED_WITH_SERVERLESS] PERSIST TABLE`) on `DataFrame.cache()` that a bundle-managed
+job does not - every real pipeline run uses the same `.cache()` call successfully - so the test
+job resource was kept as a real, reusable DABs resource instead of a one-off.
+
+## Round 2: `publish_gold.py` mid-failure/recovery test
+`fail_after_n_tables` (a test-only widget, default disabled, never set by the production job)
+was added to let a test run interrupt `publish_gold` after publishing an exact number of the 9
+Gold tables. Run against the isolated schema pair above with `fail_after_n_tables=3`: exactly
+`dim_supplier`, `dim_product`, `dim_location` existed afterward (the first 3 of the fixed,
+ordered `GOLD_TABLES` list) and the task raised as designed - confirming the per-table-atomic,
+not cross-table-atomic, publication design actually behaves as documented. A clean rerun with
+no failure injected then published all 9 tables, confirming a retry converges correctly from
+that mixed state. This is a real, executed test of the recovery story, not just a restated
+claim about per-table CTAS semantics.
+
+## Round 2: `reconcile_inventory.py` null-safety, empty-population guard, and date-gap check
+Three real gaps, confirmed by reading the code (not assumed from the prompt): `checkable_count
+== 0` passed vacuously (an empty validation population was never actually checked);
+`reconciliation_variance_qty != 0` silently excluded `NULL` variances via SQL three-valued
+logic, so a null variance was never flagged even though it means the check never ran for that
+row; and there was no check at all for a missing snapshot date in a product/location's daily
+sequence. All three fixed and verified against the isolated schema above with deliberately
+corrupted fixtures (a null variance on a checkable row, a one-day gap, and an empty table),
+confirming each check fires on the bad case and the existing checks still pass cleanly on valid
+data - not just confirming the code compiles.
+
+## Round 2: KPI fixes verified live, but inert on the current dataset
+The stockout-rate as-of join and fill-rate `LEFT JOIN`+`COALESCE` fixes (`sql/analytics/
+kpis.sql` queries 1 and 5) were run live against real Gold data, side-by-side with their
+pre-fix equivalents - both pairs returned **identical** numbers on this dataset, because the
+generator never flips a product's `active` flag over time and never produces a non-cancelled
+PO line with zero shipment rows (both confirmed directly by query). This does not mean the
+bugs were fake: `tests/unit/test_kpi_fixtures.py`'s hand-computed fixtures independently prove
+both the old and new logic differ on a case the real dataset just doesn't happen to contain
+(fixed fill_rate 0.4 vs. old-buggy 0.6 on a fixture PO line with zero receipts). Reported here
+rather than claiming a dashboard-visible numeric change that didn't actually occur.

@@ -25,6 +25,10 @@ gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 started_at = datetime.now(timezone.utc)
 
+ALLOWED_GOLD_SCHEMAS = {"scil_gold", "scil_gold_staging"}
+if gold_schema not in ALLOWED_GOLD_SCHEMAS:
+    raise ValueError(f"Unsupported gold_schema '{gold_schema}', must be one of {ALLOWED_GOLD_SCHEMAS}")
+
 # COMMAND ----------
 calendar_df = (
     spark.sql(

@@ -5,6 +5,10 @@ resources:
       tags:
         aidevkit_project: "supply-chain-intelligence-lakehouse"
       performance_target: STANDARD
+      # This job writes directly to scil_gold (no staging schema, by design - see
+      # docs/architecture.md), so two overlapping runs would race MERGEs against the same
+      # live tables. Serialize at the platform level rather than adding custom locking.
+      max_concurrent_runs: 1
       parameters:
         - name: batch_path
           default: batch_01_initial

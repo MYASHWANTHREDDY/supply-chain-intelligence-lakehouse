@@ -19,6 +19,10 @@ gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 started_at = datetime.now(timezone.utc)
 
+ALLOWED_GOLD_SCHEMAS = {"scil_gold", "scil_gold_staging"}
+if gold_schema not in ALLOWED_GOLD_SCHEMAS:
+    raise ValueError(f"Unsupported gold_schema '{gold_schema}', must be one of {ALLOWED_GOLD_SCHEMAS}")
+
 po = spark.table(f"{CATALOG}.scil_silver.purchase_order_line")
 dim_supplier = spark.table(f"{CATALOG}.{gold_schema}.dim_supplier")
 dim_product = spark.table(f"{CATALOG}.{gold_schema}.dim_product")
@@ -53,6 +57,16 @@ fact_df = (
     .withColumn("promised_date_sk", F.date_format("promised_date", "yyyyMMdd").cast("int"))
     .withColumn("_source_run_id", F.lit(run_id))
 )
+
+# Fact-to-dimension integrity: an as-of LEFT JOIN produces a null surrogate key if the line's
+# updated_at falls outside every version's [effective_from, effective_to) interval (e.g. a
+# dimension row missing its earliest version). That should never happen for valid data and
+# would otherwise silently degrade every downstream join on this fact - fail loudly instead.
+unresolved = fact_df.filter(F.col("supplier_sk").isNull() | F.col("product_sk").isNull()).count()
+if unresolved > 0:
+    raise AssertionError(
+        f"FactPurchaseOrder: {unresolved} row(s) failed to as-of resolve a supplier_sk/product_sk"
+    )
 
 target = DeltaTable.forName(spark, f"{CATALOG}.{gold_schema}.fact_purchase_order")
 (

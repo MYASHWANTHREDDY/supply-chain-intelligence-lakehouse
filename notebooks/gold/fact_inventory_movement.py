@@ -19,6 +19,10 @@ gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 started_at = datetime.now(timezone.utc)
 
+ALLOWED_GOLD_SCHEMAS = {"scil_gold", "scil_gold_staging"}
+if gold_schema not in ALLOWED_GOLD_SCHEMAS:
+    raise ValueError(f"Unsupported gold_schema '{gold_schema}', must be one of {ALLOWED_GOLD_SCHEMAS}")
+
 movements = spark.table(f"{CATALOG}.scil_silver.inventory_movement")
 dim_product = spark.table(f"{CATALOG}.{gold_schema}.dim_product")
 rows_read = movements.count()
@@ -46,6 +50,13 @@ fact_df = (
         "signed_qty", "unit_cost", "value", "event_ts", "date_sk", "reference_id", "transfer_ref", "_source_run_id",
     )
 )
+
+# Fact-to-dimension integrity: a null product_sk means the as-of join found no dimension
+# version covering this movement's event_ts - also leaves unit_cost/value null, which would
+# silently corrupt the inventory-reconciliation gate this fact feeds. Fail loudly instead.
+unresolved = fact_df.filter(F.col("product_sk").isNull()).count()
+if unresolved > 0:
+    raise AssertionError(f"FactInventoryMovement: {unresolved} row(s) failed to as-of resolve a product_sk")
 
 target = DeltaTable.forName(spark, f"{CATALOG}.{gold_schema}.fact_inventory_movement")
 (

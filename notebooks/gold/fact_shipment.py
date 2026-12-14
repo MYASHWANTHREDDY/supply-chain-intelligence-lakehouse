@@ -20,6 +20,10 @@ gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 started_at = datetime.now(timezone.utc)
 
+ALLOWED_GOLD_SCHEMAS = {"scil_gold", "scil_gold_staging"}
+if gold_schema not in ALLOWED_GOLD_SCHEMAS:
+    raise ValueError(f"Unsupported gold_schema '{gold_schema}', must be one of {ALLOWED_GOLD_SCHEMAS}")
+
 shipments = spark.table(f"{CATALOG}.scil_silver.shipment_line")
 po = spark.table(f"{CATALOG}.scil_silver.purchase_order_line").select(
     F.col("po_id"), F.col("line_id").alias("po_line_id"), F.col("promised_date")
@@ -62,6 +66,12 @@ fact_df = (
         "promised_date", "on_time_flag", "fill_rate_line", "_source_run_id",
     )
 )
+
+# Fact-to-dimension integrity: a null product_sk means the as-of join found no dimension
+# version covering this shipment's ship_date - would otherwise silently degrade downstream joins.
+unresolved = fact_df.filter(F.col("product_sk").isNull()).count()
+if unresolved > 0:
+    raise AssertionError(f"FactShipment: {unresolved} row(s) failed to as-of resolve a product_sk")
 
 target = DeltaTable.forName(spark, f"{CATALOG}.{gold_schema}.fact_shipment")
 (

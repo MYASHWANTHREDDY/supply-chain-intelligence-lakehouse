@@ -25,6 +25,10 @@ gold_schema = dbutils.widgets.get("gold_schema")
 CATALOG = "workspace"
 started_at = datetime.now(timezone.utc)
 
+ALLOWED_GOLD_SCHEMAS = {"scil_gold", "scil_gold_staging"}
+if gold_schema not in ALLOWED_GOLD_SCHEMAS:
+    raise ValueError(f"Unsupported gold_schema '{gold_schema}', must be one of {ALLOWED_GOLD_SCHEMAS}")
+
 opening = spark.table(f"{CATALOG}.scil_silver.inventory_opening").select(
     "product_id", "location_id", F.col("date"),
     F.col("opening_qty").alias("source_opening_qty"),

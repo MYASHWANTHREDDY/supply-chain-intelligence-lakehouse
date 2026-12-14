@@ -1,0 +1,52 @@
+resources:
+  jobs:
+    scil_scd2_regression_test:
+      name: "[${bundle.target}] SCIL dim_scd2 regression test (isolated schema)"
+      tags:
+        aidevkit_project: "supply-chain-intelligence-lakehouse"
+      performance_target: STANDARD
+      max_concurrent_runs: 1
+      # Run manually (databricks bundle run scil_scd2_regression_test --params ...) against the
+      # throwaway workspace.scil_test_scd2 schema - never scil_silver/scil_gold/scil_gold_staging.
+      # Exists because an ad-hoc `jobs submit` one-time run hits a Spark-Connect restriction
+      # ([NOT_SUPPORTED_WITH_SERVERLESS] PERSIST TABLE) on `.cache()` that a bundle-managed job
+      # does not - every real pipeline run in docs/resume-evidence.md uses this same `.cache()`
+      # call successfully. See docs/audit-backlog.md for the full regression-test scenario list.
+      parameters:
+        - name: entity
+          default: supplier
+        - name: run_id
+          default: "{{job.run_id}}"
+        - name: fail_after_n_tables
+          default: ""
+      tasks:
+        - task_key: dim_scd2_test
+          notebook_task:
+            notebook_path: ../notebooks/gold/dim_scd2.py
+            base_parameters:
+              entity: "{{job.parameters.entity}}"
+              run_id: "{{job.parameters.run_id}}"
+              gold_schema: scil_test_scd2
+              silver_schema: scil_test_scd2
+        - task_key: reconcile_scd2_test
+          depends_on: [{task_key: dim_scd2_test}]
+          notebook_task:
+            notebook_path: ../notebooks/quality/reconcile_scd2.py
+            base_parameters:
+              entity: "{{job.parameters.entity}}"
+              run_id: "{{job.parameters.run_id}}"
+              gold_schema: scil_test_scd2
+        - task_key: reconcile_inventory_test
+          notebook_task:
+            notebook_path: ../notebooks/quality/reconcile_inventory.py
+            base_parameters:
+              run_id: "{{job.parameters.run_id}}"
+              gold_schema: scil_test_scd2
+        - task_key: publish_gold_test
+          notebook_task:
+            notebook_path: ../notebooks/gold/publish_gold.py
+            base_parameters:
+              run_id: "{{job.parameters.run_id}}"
+              publish_target_schema: scil_test_scd2
+              publish_source_schema: scil_test_scd2_staging
+              fail_after_n_tables: "{{job.parameters.fail_after_n_tables}}"

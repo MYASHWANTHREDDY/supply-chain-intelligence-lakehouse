@@ -2,9 +2,12 @@
 
 A 22-phase audit/hardening prompt was run against this repo. Phase 1 (4 critical correctness
 fixes) plus two Phase 2/5 items were implemented and verified for real - see
-`docs/decisions.md` and `docs/resume-evidence.md`. Everything below is the rest of that
-prompt: real, named gaps, deliberately **not implemented** in that pass, recorded here instead
-of being claimed as done or silently dropped.
+`docs/decisions.md` and `docs/resume-evidence.md`. A second-round audit then found and fixed a
+regression in that first pass's SCD2 rewrite (new dimension keys could insert a null-field
+garbage row - see `docs/decisions.md`'s "dim_scd2.py new-key regression" entry) plus a scoped
+set of P1 hardening items; that round's remaining backlog is folded in below. Everything below
+is real, named gaps, deliberately **not implemented** in either pass, recorded here instead of
+being claimed as done or silently dropped.
 
 ## Immutable order-event timestamp for `purchase_order_line` (audit item #10)
 
@@ -60,14 +63,17 @@ transformations.
 
 ## Local PySpark + Delta test harness
 
-None exists today. The only local tests are the pure-Python generator tests
-(`tests/unit/test_generator.py`, stdlib only, no Spark). Every notebook change in this audit
-pass (SCD2 merge logic, reconcile checks, Bronze parsing, Gold publication) could only be
-verified by actually running `databricks bundle run` against the real workspace - there is no
-way to unit-test a `DeltaTable.merge()` call or a `spark.read.csv()` schema-drift check without
-Spark. Installing `pyspark` + `delta-spark` locally (both pure pip packages, no cluster needed
-for local-master Spark with Delta enabled) would let at least the deterministic parts of
-Bronze/Silver/Gold logic run under plain `unittest`, closing this gap for future changes.
+Still no real local Spark harness. Round 2 added `tests/unit/test_bronze_validation.py` (a
+deliberate pure-Python *mirror* of `ingest_bronze.py`'s header/BOM/duplicate-column logic, not
+a shared import - see `src/bronze_validation.py`'s docstring) and
+`tests/unit/test_kpi_fixtures.py` (hand-computed fixtures proving the fill-rate/stockout-rate
+SQL fixes algorithmically, again as reimplementations, not executions, of the SQL). These close
+the gap for logic that happens to be Spark-free; they do **not** test `DeltaTable.merge()` or
+any real Spark execution. Every MERGE/Gold-compute/publish change this round was verified
+instead by running the actual notebooks against an isolated throwaway schema
+(`scil_test_scd2`) on the real workspace via a dedicated bundle-managed job
+(`resources/scd2_regression_test_job.yml`) - real serverless compute, not a local substitute.
+Installing `pyspark` + `delta-spark` locally remains the only way to close this for good.
 
 ## Phase 7 test-scenario expansion
 
@@ -84,11 +90,14 @@ run.
 
 ## GitHub Actions CI
 
-Not set up. A lightweight workflow for the parts that need no cloud credentials (Python syntax,
-the existing `unittest` suite, YAML/JSON validation for the job bundles and dashboard
-definition, `databricks bundle validate` if a CLI + read-only profile can be made available to
-CI safely) is realistic; a Databricks-credentialed integration-test job is a separate, explicit
-opt-in workflow, not something that silently runs or silently no-ops on every PR.
+Implemented in round 2 (`.github/workflows/ci.yml`): the `unittest` suite, a YAML parse check
+over `resources/*.yml`, a JSON parse check over the dashboard and `config/entities.json`, and a
+`py_compile` syntax pass over every notebook. All four steps were dry-run locally before being
+committed. This is explicitly config/syntax validation only - there is no Databricks credential
+in CI, so it cannot run `databricks bundle validate` or verify any actual Spark/Delta/Lakeflow
+behavior; that still requires the real-workspace runs this project does by hand. Observing this
+workflow pass on GitHub itself is still pending - it can only be seen green after the branch is
+pushed, which needs separate approval.
 
 ## Performance measurement
 
@@ -101,8 +110,13 @@ current fixture sizes.
 
 ## Lakeflow Job retry/concurrency hardening
 
-Current job definitions rely on default retry behavior and don't set explicit concurrency
-limits or custom timeout values per task. Worth reviewing once there's an actual recovery
-scenario this project needs to demonstrate beyond the ones already evidenced (missing-file
-crash, duplicate-run replay) - adding retry/timeout configuration without a concrete failure
-mode to test it against would be unverified configuration, not a verified improvement.
+`max_concurrent_runs: 1` was added to both `resources/full_pipeline_job.yml` and
+`resources/vertical_slice_job.yml` in round 2, closing the concrete, confirmed risk of two
+overlapping runs trampling the shared `scil_gold_staging` schema (or, for the vertical slice,
+racing MERGEs directly against live `scil_gold`) - verified via `databricks bundle
+validate`/`deploy` and a normal full-pipeline run succeeding unaffected. Explicit per-task retry
+counts and custom timeout values are still unset (default behavior). Worth reviewing once
+there's an actual retry-exhaustion or timeout scenario this project needs to demonstrate beyond
+the ones already evidenced (missing-file crash, duplicate-run replay, the mid-publish-failure
+test in `docs/decisions.md`) - adding that configuration without a concrete failure mode to
+test it against would be unverified configuration, not a verified improvement.
