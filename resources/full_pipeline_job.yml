@@ -15,8 +15,11 @@ resources:
           default: batch_01_initial
         - name: run_id
           default: "{{job.run_id}}"
-        - name: gold_schema
-          default: scil_gold_staging
+      # gold_schema is deliberately NOT a job parameter: every Gold/quality task below hardcodes
+      # the literal scil_gold_staging so no `--params` override can redirect Gold-compute writes
+      # directly over published scil_gold. Each notebook's own allow-list (notebooks/gold/*.py,
+      # notebooks/quality/reconcile_*.py) still validates this literal before any table I/O - see
+      # docs/decisions.md's "Gold-staging lockdown" entry.
 
       tasks:
         - task_key: init_run
@@ -124,68 +127,68 @@ resources:
           depends_on: [{task_key: silver_supplier}, {task_key: stage_gold_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/gold/dim_scd2.py
-            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
         - task_key: gold_dim_product
           depends_on: [{task_key: silver_product}, {task_key: stage_gold_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/gold/dim_scd2.py
-            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
         - task_key: gold_dim_location
           depends_on: [{task_key: silver_location}, {task_key: stage_gold_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/gold/dim_location.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
         - task_key: gold_dim_date
           depends_on: [{task_key: init_run}, {task_key: stage_gold_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/gold/dim_date.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
 
         # ---- Quality: SCD2 invariants for each dimension ----
         - task_key: reconcile_dim_supplier
           depends_on: [{task_key: gold_dim_supplier}]
           notebook_task:
             notebook_path: ../notebooks/quality/reconcile_scd2.py
-            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {entity: supplier, run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
         - task_key: reconcile_dim_product
           depends_on: [{task_key: gold_dim_product}]
           notebook_task:
             notebook_path: ../notebooks/quality/reconcile_scd2.py
-            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {entity: product, run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
 
         # ---- Gold facts ----
         - task_key: gold_fact_sales
           depends_on: [{task_key: silver_sales_line}, {task_key: gold_dim_product}, {task_key: gold_dim_date}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_sales.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
         - task_key: gold_fact_purchase_order
           depends_on: [{task_key: silver_purchase_order_line}, {task_key: gold_dim_supplier}, {task_key: gold_dim_product}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_purchase_order.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
         - task_key: gold_fact_shipment
           depends_on: [{task_key: silver_shipment_line}, {task_key: silver_purchase_order_line}, {task_key: gold_dim_product}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_shipment.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
         - task_key: gold_fact_inventory_movement
           depends_on: [{task_key: silver_inventory_movement}, {task_key: gold_dim_product}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_inventory_movement.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
         - task_key: gold_fact_inventory_snapshot
           depends_on: [{task_key: gold_fact_inventory_movement}, {task_key: silver_inventory_opening}]
           notebook_task:
             notebook_path: ../notebooks/gold/fact_inventory_snapshot.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
 
         # ---- Quality: inventory reconciliation ----
         - task_key: reconcile_inventory
           depends_on: [{task_key: gold_fact_inventory_snapshot}]
           notebook_task:
             notebook_path: ../notebooks/quality/reconcile_inventory.py
-            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: "{{job.parameters.gold_schema}}"}
+            base_parameters: {run_id: "{{job.parameters.run_id}}", gold_schema: scil_gold_staging}
 
         # ---- Publish: only if every Gold/quality task succeeded - atomically swaps each of
         # the 9 Gold tables from scil_gold_staging into scil_gold (per-table atomic, not

@@ -153,10 +153,11 @@ betting the whole publish-safety guarantee on an unverified feature risked an un
 claim, which the audit explicitly warns against.
 
 `resources/vertical_slice_job.yml` (the supplier-only fast regression check) was deliberately
-**not** changed to use staging - adding a 9-table stage/publish cycle to a job that only ever
-touches `dim_supplier` would add real overhead for no benefit, since it isn't the table
-consumers (dashboard, `kpis.sql`) actually read from. It keeps writing directly to `scil_gold`
-as before; this is a documented scope boundary, not an oversight.
+**not** changed to use staging in round 2 - adding a 9-table stage/publish cycle to a job that
+only ever touches `dim_supplier` would add real overhead for no benefit, since it isn't the
+table consumers (dashboard, `kpis.sql`) actually read from. It kept writing directly to
+`scil_gold` as before. Round 3 then retired the job entirely for a different reason - see
+"Round 3: retired `scil_vertical_slice`" below.
 
 ## Parameterized SQL instead of f-string interpolation in every notebook's audit writes
 Every notebook's audit-table writes (`pipeline_run`, `entity_run`, `file_manifest`) built SQL
@@ -263,3 +264,72 @@ bugs were fake: `tests/unit/test_kpi_fixtures.py`'s hand-computed fixtures indep
 both the old and new logic differ on a case the real dataset just doesn't happen to contain
 (fixed fill_rate 0.4 vs. old-buggy 0.6 on a fixture PO line with zero receipts). Reported here
 rather than claiming a dashboard-visible numeric change that didn't actually occur.
+
+## Round 3: retired `scil_vertical_slice`
+`max_concurrent_runs: 1` (round 2) only serializes repeat runs of the *same* job - it did not
+stop `scil_vertical_slice` and `scil_full_pipeline` from running concurrently and racing writes
+against the exact same live `scil_bronze.supplier`/`scil_silver.supplier`/`scil_gold.dim_supplier`
+tables, since the vertical slice wrote directly to them with no staging and no schema
+parameterization in either `ingest_bronze.py` or `merge_silver.py`. Two fixes were available:
+isolate the vertical slice into its own throwaway schema set, or retire it. Isolating it would
+have meant adding brand-new schema-override parameters (and allow-lists) to two notebooks that
+had none, plus duplicating Bronze/Silver/Gold DDL for a schema set used by nothing else -
+real new surface area for a job whose remaining purpose (a fast single-entity sanity check) was
+already a strict subset of what `scil_full_pipeline` does more safely and what
+`scil_scd2_regression_test` already does for isolated-schema Gold/Silver-logic testing. Chose
+retirement: deleted `resources/vertical_slice_job.yml`; `databricks bundle deploy -t dev`
+confirmed the job removed from the workspace (`Deleted jobs.scil_vertical_slice` in the deploy
+output, "Resources: ... 1 deleted"). Its historical verification runs remain recorded as fact
+in `docs/resume-evidence.md` - what was true when they ran - with a note that the job no longer
+exists.
+
+## Round 3: removed the job-level `gold_schema` override from `full_pipeline_job.yml`
+`full_pipeline_job.yml` had a job-level `gold_schema` parameter (default `scil_gold_staging`)
+referenced by all 12 Gold-compute/quality tasks' `base_parameters`. Anyone running
+`databricks bundle run scil_full_pipeline --params gold_schema=scil_gold` could redirect the
+entire Gold-compute phase to write directly over published `scil_gold`, bypassing the staged
+publish path round 2 added. Removed the job-level parameter entirely and hardcoded the literal
+`gold_schema: scil_gold_staging` into all 12 task references - there is now no `--params` lever
+in production that can touch where Gold-compute writes land. `publish_gold.py`'s own
+`publish_target_schema`/`publish_source_schema` widgets (round 2) are unaffected, since they
+were already named to avoid this exact collision. Each notebook's own allow-list (round 2) still
+validates whatever literal it receives before any table I/O, so this is defense in depth, not a
+replacement for it - removing the lever closes the gap at the source instead of relying solely
+on the allow-list to catch a mistake after the fact (which is exactly what caught round 2's
+`publish_gold` widget-name collision bug, described above). `resources/scd2_regression_test_job.yml`
+is unaffected - it never used this job-level-parameter pattern; every task there already
+hardcodes an isolated-schema literal directly.
+
+## Round 3: `merge_silver.py` deterministic tie-break, MERGE-condition fix, null-safety, idempotent quarantine
+Four real gaps, confirmed by reading the code: the dedup window's tie-break for equal-
+`updated_at` rows was `_ingested_at` (wall-clock insert time, not a function of row content);
+the MERGE's `whenMatchedUpdateAll` used a strict `>` on `updated_at`, which disagreed with the
+window above (a genuinely conflicting equal-timestamp correction would be picked as the
+window's winner, then silently rejected by the strict `>`); `is_valid` was not null-coalesced,
+so a future entity's `validate` lambda producing a bare `NULL` could drop a row from both
+`valid_df` and `invalid_df` with no disposition at all (not reachable today - every current
+lambda happens to AND a risky comparison next to an `isNotNull()` guard for the same column -
+but not structurally guaranteed); and quarantine writes were a plain `.write.mode("append")`,
+duplicating the same unresolved bad row on every replay.
+
+Fixed: the window now tie-breaks on Bronze's `_record_hash` (already computed in
+`ingest_bronze.py`, a pure function of row content); the MERGE condition now also fires when
+`source.updated_at = target.updated_at AND source.attribute_hash != target.attribute_hash`;
+`is_valid` is wrapped in `F.coalesce(..., F.lit(False))`; quarantine writes are now a
+`DeltaTable.merge()` matched on every content column via null-safe (`<=>`) equality with
+`whenNotMatchedInsertAll()` only. A minimal, allow-listed `bronze_schema`/`silver_schema`
+widget pair (default `scil_bronze`/`scil_silver`, mirroring `dim_scd2.py`'s existing pattern)
+was added to `merge_silver.py` - it exists solely so this fix could be verified against an
+isolated schema; no production job overrides it.
+
+Verified live against a fresh throwaway schema pair (`scil_test_merge_bronze`/
+`scil_test_merge_silver`, dropped after): (1) a clean initial load of one normal supplier row
+plus one row for a `SUP-TIEBREAK` key loaded correctly; (2) a second Bronze row for
+`SUP-TIEBREAK` with the *same* `updated_at` but different name/region/lead_time_days (and a
+deliberately "larger" `_record_hash`) was added, and a second `merge_silver` run correctly
+flipped Silver's `SUP-TIEBREAK` row from the first version to the second - the exact case the
+old strict `>` MERGE condition would have silently rejected; (3) a `SUP-BAD` row with a null
+`name` was quarantined with a clear reason; (4) a third, unchanged replay left Silver's two
+rows untouched and the quarantine table still at exactly one `SUP-BAD` row (not duplicated),
+confirming both idempotency claims. This is a real, executed test against serverless compute,
+not a restated claim about the code.

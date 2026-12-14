@@ -5,6 +5,12 @@ Workspace: Databricks Free Edition, profile `free-edition`, host
 `scil_silver` / `scil_gold` / `scil_audit`. Environment: local generator on macOS, Python
 3.9.6, no cloud credentials; Databricks side is actual serverless compute.
 
+Note: several early rows below cite `scil_vertical_slice` runs. That job was retired in round 3
+(see `docs/decisions.md`) because it shared live Bronze/Silver/Gold tables with
+`scil_full_pipeline` with no guard against the two running concurrently. The rows are left
+exactly as recorded - they describe what was true and verified when those runs happened - but
+the job itself no longer exists in the deployed bundle.
+
 | Claim | Implementation | Verification command | Run ID | Result | Date | Status |
 |---|---|---|---|---|---|---|
 | Deterministic synthetic generator, all 8 entity contracts | `src/generator/` | `python3 -m unittest tests.unit.test_generator -v` | n/a (local) | 12/12 tests pass | 2026-12-11 | verified |
@@ -91,9 +97,31 @@ throwaway `scil_test_scd2`/`scil_test_scd2_staging` schema pair, dropped after u
 | Lightweight GitHub Actions CI (unit tests, YAML/JSON parse, notebook syntax check) | `.github/workflows/ci.yml` | each step dry-run locally before committing | n/a (local) | all 4 steps pass locally | 2026-12-13 | verified locally; not yet observed green on GitHub itself (requires pushing the branch, which needs separate approval) |
 | `max_concurrent_runs: 1` on both job definitions | `resources/full_pipeline_job.yml`, `resources/vertical_slice_job.yml` | `databricks bundle validate`/`deploy`, then the full-pipeline replay above | n/a / 287637475274183 | validated and deployed cleanly; a normal run still succeeds unaffected | 2026-12-13 | verified |
 | Fact-to-dimension integrity checks (no row silently keeps a null as-of surrogate key) | `fact_sales.py`, `fact_shipment.py`, `fact_purchase_order.py`, `fact_inventory_movement.py` | exercised by the full-pipeline replay above (every fact task succeeded, meaning 0 unresolved surrogate keys) | 287637475274183 | no `AssertionError` raised by any of the 4 checks on real data | 2026-12-13 | verified (positive path only - no fixture was constructed with a deliberately unresolvable as-of join to confirm the check fires; would need a dedicated malformed-dimension fixture, not done in this pass) |
-| Equal-timestamp Silver tie-break is deterministic | `notebooks/silver/merge_silver.py` (`orderBy(version_field desc, _ingested_at desc)`) | code review only - confirmed already correct, no code change made | n/a | — | 2026-12-13 | verified by inspection (no dedicated fixture/test written this round) |
+| Equal-timestamp Silver tie-break is deterministic | `notebooks/silver/merge_silver.py` (`orderBy(version_field desc, _ingested_at desc)`) | code review only, round 2 | n/a | superseded - round 2's review judged this already correct; round 3 re-examined it and found `_ingested_at` (wall-clock) was *not* a pure function of row content, and fixed it for real - see the round-3 section below | 2026-12-13 | superseded, see round 3 |
 | Bronze write-before-manifest partial-failure window | `notebooks/bronze/ingest_bronze.py` | code review only | n/a | — | 2026-12-13 | accepted, documented limitation - low severity, Silver's full-rescan absorbs the resulting duplicate with no correctness impact (see `docs/audit-backlog.md`) |
 | `order_date` immutable timestamp, genuine incremental Silver/Gold processing, dbt-databricks, full local PySpark+Delta harness | — | — | — | — | — | planned (see `docs/audit-backlog.md`) |
+
+## Audit/hardening pass, round 3 (branch `audit/round-3-isolation-and-silver-correctness`)
+
+A third audit prompt asked for a final, narrower pass: cross-job concurrency isolation, locking
+down the Gold-staging override, Silver dedup/MERGE/quarantine correctness, and a re-assessment
+(not re-litigation) of the `order_date` gap - explicitly not another architectural revision.
+Every claim was confirmed against the current code before accepting it (see `docs/decisions.md`).
+All isolated-schema testing used throwaway `scil_test_merge_bronze`/`scil_test_merge_silver`
+schemas, dropped after use - never `scil_bronze`/`scil_silver`/`scil_gold`/`scil_gold_staging`.
+
+| Claim | Implementation | Verification command | Run ID | Result | Date | Status |
+|---|---|---|---|---|---|---|
+| `scil_vertical_slice` retired; `bundle deploy` removes it from the workspace | deletion of `resources/vertical_slice_job.yml` | `databricks bundle deploy -t dev --profile free-edition` | n/a | deploy output: `Deleted jobs.scil_vertical_slice`, `Resources: 0 created, 2 changed, 1 deleted, 0 unchanged` | 2026-12-14 | verified |
+| `full_pipeline_job.yml`'s `gold_schema` job parameter removed; all 12 tasks hardcode the literal `scil_gold_staging` | `resources/full_pipeline_job.yml` | `grep -n gold_schema resources/full_pipeline_job.yml` after the edit | n/a | all 12 occurrences are the literal `gold_schema: scil_gold_staging`; no `{{job.parameters.gold_schema}}` reference remains anywhere in the file | 2026-12-14 | verified |
+| Per-notebook allow-list still rejects a malicious/invalid schema override before any table I/O, with the job-level lever now removed | `notebooks/gold/dim_scd2.py` | `databricks jobs submit` against the deployed `dim_scd2.py` with `gold_schema=scil_gold`, `silver_schema=scil_silver_sneaky_override` | job 518964813726269, run 261910379000909 (task run 832615465200941) | `ValueError: Unsupported silver_schema 'scil_silver_sneaky_override', must be one of {'scil_test_scd2', 'scil_silver'}` - raised before any table was touched | 2026-12-14 | verified |
+| Silver dedup tie-break for equal-`updated_at` rows is deterministic and content-based (`_record_hash`, not `_ingested_at`) | `notebooks/silver/merge_silver.py` | isolated-schema fixture: `SUP-A` (clean) + `SUP-TIEBREAK` v1 (`Name A`, hash `aaa_hash_2`) loaded first | job 551507648485973, run_id `silver-test-1-initial` (task run succeeded; the job's unrelated, now-stale `dim_scd2_test`/etc. tasks failed because their own throwaway schema from round 2 had already been dropped - not a regression) | `SUP-TIEBREAK` = `Name A` as expected | 2026-12-14 | verified |
+| MERGE now updates on an equal-`updated_at`, different-content conflict (previously silently rejected by a strict `>`) | same | added `SUP-TIEBREAK` v2 (`Name Z`, same `updated_at`, hash `zzz_hash_1`) to Bronze, reran | run_id `silver-test-2-conflict` | `SUP-TIEBREAK` flipped from `Name A` to `Name Z` in Silver - the dedup window's higher-hash winner actually reached the table this time | 2026-12-14 | verified |
+| Quarantine write and Silver MERGE are both idempotent on an unchanged replay | same | added invalid `SUP-BAD` (null `name`) to Bronze, ran once, then replayed with no Bronze changes | run_ids `silver-test-2-conflict` (first quarantine) and `silver-test-3-idempotent-replay` (replay) | quarantine table has exactly 1 `SUP-BAD` row after both runs (not duplicated); Silver's 2 rows unchanged by the no-op replay | 2026-12-14 | verified |
+| New pure-Python mirror tests for the dedup/MERGE-condition logic | `src/silver_dedup.py`, `tests/unit/test_silver_dedup.py` | `python3 -m unittest tests.unit.test_generator tests.unit.test_bronze_validation tests.unit.test_kpi_fixtures tests.unit.test_silver_dedup -v` | n/a (local) | 36/36 tests pass (28 prior + 8 new) | 2026-12-14 | verified |
+| `order_date` immutable order-event timestamp | — | re-assessed, not implemented | n/a | — | 2026-12-14 | declined this round by deliberate choice (data-contract change judged out of scope for a finalization pass) - see `docs/audit-backlog.md` |
+| Full `batch_01_initial` replay shows no regression from any round-3 change (hardcoded `gold_schema`, new `merge_silver.py` MERGE condition/tie-break/quarantine logic) | `resources/full_pipeline_job.yml` | `databricks bundle run scil_full_pipeline --params batch_path=batch_01_initial` | 808250047301387 | overall `SUCCESS`; every entity's Silver/Gold row count matches the established baseline exactly (product 60, location 8, PO 220, shipment 252, sales 3000/2 rejected, movement 3876, opening 21150); `fact_inventory_snapshot` reconciliation `0` violations; `dim_supplier` 12 total/10 current, `dim_product` 60 - all unchanged from prior runs | 2026-12-14 | verified |
+| Local unit tests after all round-3 changes | `tests/unit/*` | `python3 -m unittest tests.unit.test_generator tests.unit.test_bronze_validation tests.unit.test_kpi_fixtures tests.unit.test_silver_dedup -v` | n/a (local) | 36/36 pass | 2026-12-14 | verified |
 
 ## Owner walkthrough (traced example)
 

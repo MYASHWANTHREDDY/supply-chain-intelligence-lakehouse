@@ -56,8 +56,8 @@ databricks bundle run scil_full_pipeline -t dev --profile free-edition --params 
 
 Re-run with `batch_path=batch_02_corrections`, then `batch_03_invalid`, then
 `batch_04_duplicate` to exercise the correction/SCD2-change, invalid-row-quarantine and
-duplicate-dedupe scenarios against the same job. `scil_vertical_slice` (supplier only) is a
-faster single-entity regression check when you don't need the whole DAG.
+duplicate-dedupe scenarios against the same job. For an isolated, non-production-data
+regression check instead of a real batch run, see section 8 (`scil_scd2_regression_test`).
 
 ## 5. Inspect results
 
@@ -107,18 +107,23 @@ by batch path or run id — re-running the job with the same `batch_path` is alw
 force a true re-ingest of an already-processed file (e.g. after fixing a bad upload), delete
 its row from `scil_audit.file_manifest` first; Bronze will then treat the next run as new.
 
-## 8. Running the `dim_scd2` / publish regression suite (isolated schema)
+## 8. Running the `dim_scd2` / `merge_silver` / publish regression suite (isolated schema)
 
 `resources/scd2_regression_test_job.yml` deploys `scil_scd2_regression_test`, which runs
-`dim_scd2.py`, `reconcile_scd2.py`, `reconcile_inventory.py`, and `publish_gold.py` against a
-throwaway schema pair (never `scil_silver`/`scil_gold`/`scil_gold_staging`). Create the pair
-first (shapes must match `sql/ddl/*.sql`'s Silver/Gold/fact column lists):
+`dim_scd2.py`, `reconcile_scd2.py`, `reconcile_inventory.py`, `publish_gold.py`, and (round 3)
+`merge_silver.py` against throwaway schema pairs - never `scil_bronze`/`scil_silver`/
+`scil_gold`/`scil_gold_staging`. Create the schemas first (shapes must match `sql/ddl/*.sql`'s
+Bronze/Silver/Gold/fact column lists):
 
 ```bash
 databricks experimental aitools tools query "CREATE SCHEMA IF NOT EXISTS workspace.scil_test_scd2" --profile free-edition
 databricks experimental aitools tools query "CREATE SCHEMA IF NOT EXISTS workspace.scil_test_scd2_staging" --profile free-edition
+databricks experimental aitools tools query "CREATE SCHEMA IF NOT EXISTS workspace.scil_test_merge_bronze" --profile free-edition
+databricks experimental aitools tools query "CREATE SCHEMA IF NOT EXISTS workspace.scil_test_merge_silver" --profile free-edition
 # ... CREATE TABLE workspace.scil_test_scd2.supplier / dim_supplier / fact_inventory_snapshot,
-# and workspace.scil_test_scd2_staging.<each of the 9 Gold table names>, matching sql/ddl/*.sql.
+# workspace.scil_test_scd2_staging.<each of the 9 Gold table names>,
+# workspace.scil_test_merge_bronze.supplier, and
+# workspace.scil_test_merge_silver.supplier / supplier_quarantine, matching sql/ddl/supplier.sql.
 ```
 
 Then run a scenario:
@@ -127,6 +132,11 @@ Then run a scenario:
 databricks bundle run scil_scd2_regression_test -t dev --profile free-edition \
   --params entity=supplier,run_id=<scenario-name>
 ```
+
+The `silver_dedup_test` task always runs `merge_silver.py` against
+`scil_test_merge_bronze`/`scil_test_merge_silver` regardless of what's seeded there - seed
+Bronze fixture rows for the scenario you want (e.g. two rows for one key with equal
+`updated_at` and different content, to exercise the tie-break) before triggering the job run.
 
 To test a mid-publish failure, add `fail_after_n_tables=<n>`. Drop both schemas
 (`DROP SCHEMA ... CASCADE`) when done - they are throwaway, never meant to persist.
